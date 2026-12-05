@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block title %}Chat - Willu{% endblock %}
+
+{% block content %}
+<div class="space-y-4 max-w-3xl mx-auto">
+    <div class="flex items-start justify-between gap-2">
+        <div>
+            <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Chat financeiro</h1>
+            <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">Converse com o modelo local sobre suas finanças. Respostas podem levar alguns segundos.</p>
+        </div>
+        <button id="chat-limpar" type="button" class="text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200">Limpar</button>
+    </div>
+
+    {% if not habilitado %}
+    <div class="p-3 rounded-lg bg-amber-50 text-amber-800 text-sm dark:bg-amber-900/20 dark:text-amber-300">
+        O assistente está desabilitado. Defina <code>OLLAMA_ENABLED=true</code> no <code>.env</code> e suba o serviço <code>ollama</code>.
+    </div>
+    {% endif %}
+
+    <div id="chat-mensagens" class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-4 h-[55vh] overflow-y-auto space-y-3 text-sm"></div>
+
+    <form id="chat-form" class="flex gap-2" hx-boost="false" onsubmit="return false;">
+        <input id="chat-input" type="text" autocomplete="off" maxlength="1000" placeholder="Ex.: quanto gastei com mercado este mês?"
+            class="flex-1 rounded-lg border-gray-300 text-sm py-2 px-3">
+        <button id="chat-enviar" type="submit" class="px-4 py-2 bg-primary-600 hover:bg-primary-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg">Enviar</button>
+    </form>
+</div>
+
+<script>
+(function () {
+    const root = "{{ request.scope.root_path }}";
+    const box = document.getElementById('chat-mensagens');
+    const form = document.getElementById('chat-form');
+    const input = document.getElementById('chat-input');
+    const btn = document.getElementById('chat-enviar');
+    let historico = [];
+
+    function bolha(papel, texto) {
+        const el = document.createElement('div');
+        el.className = papel === 'user'
+            ? 'ml-auto max-w-[85%] bg-primary-600 text-white rounded-lg px-3 py-2 whitespace-pre-wrap'
+            : 'mr-auto max-w-[85%] bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-100 rounded-lg px-3 py-2 whitespace-pre-wrap';
+        el.textContent = texto;
+        box.appendChild(el);
+        box.scrollTop = box.scrollHeight;
+        return el;
+    }
+
+    document.getElementById('chat-limpar').onclick = () => { historico = []; box.innerHTML = ''; };
+
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const pergunta = input.value.trim();
+        if (!pergunta) return;
+        input.value = '';
+        btn.disabled = true;
+        bolha('user', pergunta);
+        const resp = bolha('assistant', '…');
+        let texto = '';
+        try {
+            const r = await fetch(root + '/chat/enviar', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pergunta, historico }),
+            });
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            const { id } = await r.json();
+            let falhas = 0;
+            while (true) {
+                await new Promise(res => setTimeout(res, 800));
+                try {
+                    const p = await fetch(root + '/chat/resposta/' + id + '?desde=' + texto.length);
+                    if (!p.ok) throw new Error('HTTP ' + p.status);
+                    const d = await p.json();
+                    falhas = 0;
+                    texto += d.texto;
+                    resp.textContent = texto || '…';
+                    box.scrollTop = box.scrollHeight;
+                    if (d.concluido) break;
+                } catch (err) {
+                    // tolera quedas curtas de rede (ex.: iOS); a geração continua no servidor
+                    if (++falhas >= 15) throw err;
+                }
+            }
+        } catch (err) {
+            texto = texto || ('⚠️ Erro ao contatar o servidor: ' + err.message);
+            resp.textContent = texto;
+        }
+        historico.push({ role: 'user', content: pergunta }, { role: 'assistant', content: texto });
+        btn.disabled = false;
+        input.focus();
+    });
+})();
+</script>
+{% endblock %}

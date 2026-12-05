@@ -56,6 +56,7 @@
         (root ~ '/categorias/', 'Categorias', '/categorias' in request.url.path, 'M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z'),
         (root ~ '/contas/', 'Contas', '/contas' in request.url.path, 'M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z'),
         (root ~ '/importacao/', 'Importar', '/importacao' in request.url.path, 'M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12'),
+        (root ~ '/chat/', 'Chat', '/chat' in request.url.path, 'M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z'),
     ] %}
     <div class="min-h-full">
         <!-- Navbar -->
@@ -98,7 +99,7 @@
 
         <!-- Navegação inferior (mobile) -->
         <nav class="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 shadow-[0_-1px_3px_rgba(0,0,0,0.05)]" style="padding-bottom: env(safe-area-inset-bottom);">
-            <div class="grid grid-cols-5">
+            <div class="grid grid-cols-6">
                 {% for href, label, ativo, icon in nav_items %}
                 <a href="{{ href }}" class="flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-medium {% if ativo %}text-primary-600 dark:text-primary-400{% else %}text-gray-500 dark:text-gray-400{% endif %}">
                     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">

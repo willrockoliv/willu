@@ -32,6 +32,14 @@ async_session_test = async_sessionmaker(
 )
 
 
+@pytest.fixture(autouse=True)
+def _ollama_desligado(monkeypatch):
+    """Isola os testes do .env local: nenhum teste fala com um Ollama real."""
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "OLLAMA_ENABLED", False)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _dispose_engine_test():
     """Fecha a conexão aiosqlite (thread não-daemon) para o pytest não travar ao encerrar."""
@@ -69,7 +77,7 @@ async def client():
     async with engine_test.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    from app.routers import dashboard, contas, categorias, transacoes, importacao
+    from app.routers import dashboard, contas, categorias, transacoes, importacao, chat
 
     @asynccontextmanager
     async def noop_lifespan(app: FastAPI):
@@ -81,6 +89,7 @@ async def client():
     test_app.include_router(categorias.router)
     test_app.include_router(transacoes.router)
     test_app.include_router(importacao.router)
+    test_app.include_router(chat.router)
 
     test_app.dependency_overrides[get_db] = override_get_db
 

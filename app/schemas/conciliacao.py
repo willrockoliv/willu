@@ -17,7 +17,7 @@ class SugestaoConciliacao(BaseModel):
     categoria_id: int | None = None
     categoria_nome: str | None = None
     score: float = 0.0
-    origem: str = ""  # "dicionario", "fuzzy", "palavras_chave", "nova"
+    origem: str = ""  # "dicionario", "fuzzy", "palavras_chave", "llm", "nova"
     duplicada: bool = False
 
 

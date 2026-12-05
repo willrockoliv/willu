@@ -16,6 +16,25 @@ services:
       timeout: 3s
       retries: 10
 
+  ollama:
+    image: ollama/ollama:0.40.21
+    restart: unless-stopped
+    environment:
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-10m}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen2.5:1.5b-instruct}"
+    # Sobe o servidor e baixa o modelo em segundo plano (só baixa se ainda não existir no volume)
+    entrypoint: ["/bin/sh", "-c", "ollama serve & until ollama list >/dev/null 2>&1; do sleep 1; done; ollama pull \"$$OLLAMA_MODEL\"; wait"]
+    mem_limit: 3g
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
   app:
     build:
       context: .
@@ -28,6 +47,11 @@ services:
       DATABASE_URL_SYNC: "${DATABASE_URL_SYNC}"
       APP_TITLE: "Willu - Finanças Pessoais"
       DEBUG: "true"
+      OLLAMA_ENABLED: "${OLLAMA_ENABLED:-false}"
+      OLLAMA_URL: "http://ollama:11434"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen2.5:1.5b-instruct}"
+      OLLAMA_TIMEOUT: "${OLLAMA_TIMEOUT:-30}"
+      OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-10m}"
       UVICORN_ARGS: "--reload"
     volumes:
       - ./app:/app/app
@@ -39,3 +63,4 @@ services:
 
 volumes:
   pgdata:
+  ollama:
