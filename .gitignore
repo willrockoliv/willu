@@ -30,3 +30,6 @@ docker-compose-prd.yml
 .DS_Store
 Thumbs.db
 
+
+# Compose específico do servidor (Traefik etc.) — não versionar
+docker-compose-willu.yml
