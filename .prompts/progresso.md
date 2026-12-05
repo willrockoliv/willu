@@ -522,3 +522,17 @@ FastAPI 0.115, SQLAlchemy 2.0.35, asyncpg 0.29, Pydantic 2.9.2, pydantic-setting
 
 ### Testes
 - **168 passed, 0 failed**
+
+## 16. Changelog — Integração Ollama (classificação + chat)
+
+### O que foi feito
+- `app/services/ollama.py`: cliente httpx (JSON schema / streaming), semáforo global (1 inferência por vez), `OllamaIndisponivel`.
+- `app/services/classificador_llm.py`: 4º fallback da conciliação para linhas `nova` (`origem="llm"`, score 40); cache por descrição, circuit breaker, validação de id/tipo pelo sinal do valor.
+- `app/services/chat_financeiro.py` + `app/routers/chat.py` + `chat.html`: página `/chat` com streaming; contexto calculado pelo app; histórico no navegador.
+- Config `OLLAMA_*` (desligado por padrão), serviço `ollama` no docker-compose (mem_limit 3g), badge "🤖 IA" na conciliação, item "Chat" no menu.
+- Testes novos em `tests/test_ollama.py` (httpx.MockTransport).
+
+### Débitos / pendências
+- Testes: 186 (168 + 18 novos em `test_ollama.py`); `conftest.py` força `OLLAMA_ENABLED=False` para isolar do `.env` local.
+- Modelo baixado automaticamente pelo entrypoint do serviço `ollama` no compose.
+- Latência em CPU: avaliar classificação assíncrona se extratos grandes ficarem lentos.

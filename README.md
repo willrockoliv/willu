@@ -11,6 +11,8 @@ Aplicação web de finanças pessoais com foco em **projeção de saldo futuro**
 - 📂 **Importação de Extratos** — Suporte para arquivos `.ofx` e `.csv` com detecção de duplicatas
 - 🧠 **Conciliação Inteligente** — Motor de matching: Dicionário → Fuzzy → Palavras-chave
 - 🔄 **Aprendizado Contínuo** — Cada confirmação alimenta o dicionário para automatizar futuras importações
+- 🤖 **Classificação por IA local (Ollama)** — Linhas sem match recebem sugestão de categoria de um LLM pequeno (`qwen2.5:1.5b-instruct`), sempre revisável
+- 💬 **Chat financeiro** — Página `/chat` para conversar com o modelo local sobre suas finanças
 - 🌙 **Dark Mode** — Toggle com persistência em `localStorage` e detecção automática da preferência do sistema
 - 🏷️ **Classificação por Natureza** — Fixa, Recorrente, Variável e Esporádica (com comportamento diferente na projeção)
 - 📦 **Parcelas** — Suporte a transações parceladas com controle de parcela atual e total
@@ -124,13 +126,27 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 Acesse: **http://localhost:8000**
 
+## 🤖 IA local (Ollama)
+
+Opcional e desligada por padrão. O serviço `ollama` do `docker-compose.yml` roda 1 modelo por vez (limite de 3 GB de RAM).
+
+```bash
+# no .env: OLLAMA_ENABLED=true
+docker compose up -d
+```
+
+O próprio serviço `ollama` baixa o modelo (`OLLAMA_MODEL`) na subida; o download fica salvo no volume `ollama` (só baixa de novo se o modelo mudar).
+
+- **Importação**: só linhas sem match (`❓ Nova`) são enviadas ao modelo; o resultado aparece como `🤖 IA` e precisa ser confirmado. Se o Ollama falhar/estourar o timeout, a importação segue normalmente sem categoria.
+- **Chat** (`/chat`): o app calcula um resumo (saldos, resumo mensal, categorias, projeções) e o envia como contexto; o modelo não faz as contas. Respostas em CPU levam alguns segundos.
+
 ## 🧪 Testes
 
 ```bash
 pytest tests/ -v
 ```
 
-**168 testes passando, 0 warnings:**
+**186 testes passando:**
 
 | Arquivo | Testes | Escopo |
 |---------|--------|--------|
@@ -140,6 +156,7 @@ pytest tests/ -v
 | `test_importacao.py` | 21 | Parser CSV/OFX — encoding, delimitadores, formatos de data, detecção |
 | `test_conciliacao.py` | 19 | Motor conciliação — dicionário, fuzzy, palavras-chave, prioridades |
 | `test_models.py` | 17 | Models — `valor_efetivo`, `repr`, enums (incluindo Esporádica) |
+| `test_ollama.py` | 18 | Classificador LLM e chat (Ollama mockado) |
 
 > Testes unitários usam funções `_sync` (sem banco). Testes de integração usam SQLite in-memory via fixtures do `conftest.py`.
 
@@ -162,11 +179,15 @@ willu/
 │   │   ├── contas.py            # CRUD /contas/
 │   │   ├── categorias.py        # CRUD /categorias/ + /categorias/options
 │   │   ├── transacoes.py        # CRUD /transacoes/ + modal form
-│   │   └── importacao.py        # /importacao/ + upload + confirmar + confirmar-todas
+│   │   ├── importacao.py        # /importacao/ + upload + confirmar + confirmar-todas
+│   │   └── chat.py              # /chat/ + /chat/enviar (background + polling)
 │   ├── services/
 │   │   ├── projecao.py          # Projeção inteligente (fixas, recorrentes, variáveis por média)
 │   │   ├── conciliacao.py       # Motor 3 camadas (dicionário → fuzzy → palavras-chave)
-│   │   └── importacao.py        # Parser OFX/CSV + detecção de formato
+│   │   ├── importacao.py        # Parser OFX/CSV + detecção de formato
+│   │   ├── ollama.py            # Cliente Ollama (semáforo 1 inferência por vez)
+│   │   ├── classificador_llm.py # 4º fallback da conciliação via LLM
+│   │   └── chat_financeiro.py   # Contexto financeiro + mensagens do chat
 │   └── templates/
 │       ├── base.html            # Layout: navbar, FAB, modal, dark mode toggle
 │       ├── dashboard.html       # Cards resumo + gráfico + calendário + seletor de dias
