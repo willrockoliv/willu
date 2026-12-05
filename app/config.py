@@ -8,6 +8,15 @@ class Settings(BaseSettings):
     APP_TITLE: str = "Willu - Finanças Pessoais"
     DEBUG: bool = True
 
+    # Ollama (LLM local para classificação e chat)
+    OLLAMA_ENABLED: bool = False
+    OLLAMA_URL: str = "http://ollama:11434"
+    OLLAMA_MODEL: str = "qwen2.5:1.5b-instruct"
+    OLLAMA_CHAT_MODEL: str = ""  # vazio = usa OLLAMA_MODEL
+    OLLAMA_TIMEOUT: float = 30.0
+    OLLAMA_KEEP_ALIVE: str = "10m"
+    OLLAMA_CHAT_NUM_PREDICT: int = 400
+
     # .env também contém variáveis do docker-compose (DB_USER etc.)
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
