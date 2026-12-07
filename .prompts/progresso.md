@@ -5,6 +5,17 @@
 
 ---
 
+## Atualização: Pluggy Connect
+
+- Endpoint `POST /api/connect-token` autentica no servidor e cria um Connect Token usando o `httpx` existente. O identificador opcional é enviado em `options.clientUserId`.
+- Credenciais `PLUGGY_CLIENT_ID` e `PLUGGY_CLIENT_SECRET` são configuradas no ambiente do servidor e repassadas pelos arquivos Docker Compose; não são retornadas ao frontend.
+- A página de Contas importa contas bancárias em BRL e permite uma importação única de transações liquidadas de contas sandbox sem lançamentos existentes. O saldo inicial é recalculado para preservar o saldo bancário; pendentes, futuras, cartões e contas reais não são importados. Datas usam UTC e o histórico pode estar incompleto.
+- Corrigido o endereço do SDK Pluggy no CDN e a espera pela inicialização; a tela inicial do widget real foi verificada no navegador.
+- Testes HTTP simulam a Pluggy, incluindo paginação, deduplicação, concorrência, falhas, configuração ausente e prefixo da aplicação. Suíte: 216 testes. A importação real da demo foi verificada em banco temporário; a migração foi executada em SQLite e o SQL PostgreSQL foi gerado, mas não executado em PostgreSQL.
+- Débito de segurança: o aplicativo ainda não possui autenticação; proteger o acesso à aplicação e ao endpoint antes de expô-los em rede não confiável.
+
+---
+
 ## 1. Visão Geral do Projeto
 
 App web de **finanças pessoais** focado em **projeção de saldo futuro** e **conciliação inteligente de extratos bancários**. Single-player. O PRD completo está em `prompt-prd.md`.
