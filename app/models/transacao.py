@@ -26,6 +26,7 @@ class Transacao(Base):
     )
     descricao: Mapped[str] = mapped_column(String(255), nullable=False)
     descricao_banco: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pluggy_transaction_id: Mapped[str | None] = mapped_column(String(100), unique=True, nullable=True)
     parcela_atual: Mapped[int | None] = mapped_column(nullable=True)
     total_parcelas: Mapped[int | None] = mapped_column(nullable=True)
 

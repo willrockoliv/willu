@@ -12,6 +12,34 @@ from app.models.conta import Conta
 from app.models.dicionario_conciliacao import DicionarioConciliacao
 
 
+def test_migracao_transacoes_pluggy_preserva_dados():
+    import importlib.util
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    spec = importlib.util.spec_from_file_location(
+        "migration", "alembic/versions/b8d3f6a142ce_pluggy_transacoes.py"
+    )
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(sa.text("CREATE TABLE contas (id INTEGER PRIMARY KEY, nome TEXT NOT NULL)"))
+        connection.execute(sa.text("CREATE TABLE transacoes (id INTEGER PRIMARY KEY, descricao TEXT NOT NULL)"))
+        connection.execute(sa.text("INSERT INTO contas VALUES (1, 'Manual')"))
+        connection.execute(sa.text("INSERT INTO transacoes VALUES (1, 'Existente')"))
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            assert connection.execute(sa.text("SELECT nome FROM contas")).scalar_one() == "Manual"
+            assert connection.execute(sa.text("SELECT descricao FROM transacoes")).scalar_one() == "Existente"
+            assert any(item["column_names"] == ["pluggy_transaction_id"] for item in sa.inspect(connection).get_unique_constraints("transacoes"))
+            migration.downgrade()
+            assert connection.execute(sa.text("SELECT descricao FROM transacoes")).scalar_one() == "Existente"
+            assert all(item["name"] != "pluggy_transaction_id" for item in sa.inspect(connection).get_columns("transacoes"))
+    engine.dispose()
+
+
 # ───────────────────────────── Transacao.valor_efetivo ─────────────────────────────
 
 

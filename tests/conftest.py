@@ -77,7 +77,7 @@ async def client():
     async with engine_test.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    from app.routers import dashboard, contas, categorias, transacoes, importacao, chat
+    from app.routers import dashboard, contas, categorias, transacoes, importacao, chat, pluggy
 
     @asynccontextmanager
     async def noop_lifespan(app: FastAPI):
@@ -90,6 +90,7 @@ async def client():
     test_app.include_router(transacoes.router)
     test_app.include_router(importacao.router)
     test_app.include_router(chat.router)
+    test_app.include_router(pluggy.router)
 
     test_app.dependency_overrides[get_db] = override_get_db
 
