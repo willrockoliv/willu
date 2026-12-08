@@ -3,10 +3,20 @@
 
 {% block content %}
 <div class="space-y-6">
-    <div>
-        <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Contas</h1>
-        <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">Gerencie suas contas bancárias e carteiras</p>
+    <div class="flex flex-wrap items-start justify-between gap-4">
+        <div>
+            <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Contas</h1>
+            <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">Gerencie suas contas bancárias e carteiras</p>
+        </div>
+        <button id="pluggy-connect" type="button" data-token-url="{{ request.scope.root_path }}/api/connect-token"
+            data-import-url="{{ request.scope.root_path }}/api/pluggy/importar-contas"
+            data-list-url="{{ request.scope.root_path }}/contas/lista"
+            class="w-full sm:w-auto px-4 py-2 bg-primary-600 hover:bg-primary-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors">
+            Conectar banco
+        </button>
     </div>
+    <p id="pluggy-status" class="hidden text-sm" role="status" aria-live="polite"></p>
+    <button id="pluggy-retry" type="button" class="hidden text-sm font-medium text-primary-700 dark:text-primary-300 hover:underline">Tentar importar novamente</button>
 
     <!-- Formulário de nova conta -->
     <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5">
@@ -33,4 +43,131 @@
         {% include "partials/contas_lista.html" %}
     </div>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    (() => {
+        const button = document.getElementById('pluggy-connect');
+        const status = document.getElementById('pluggy-status');
+        const retry = document.getElementById('pluggy-retry');
+        let lastItemId = null;
+        let importing = false;
+
+        function showStatus(message, isError = false) {
+            status.textContent = message;
+            status.className = isError
+                ? 'text-sm text-red-700 dark:text-red-400'
+                : 'text-sm text-gray-700 dark:text-gray-300';
+        }
+
+        function loadPluggy() {
+            if (window.PluggyConnect) return Promise.resolve();
+            return new Promise((resolve, reject) => {
+                const script = document.createElement('script');
+                script.src = 'https://cdn.pluggy.ai/pluggy-connect/v2.7.0/pluggy-connect.js';
+                script.onload = resolve;
+                script.onerror = reject;
+                document.head.appendChild(script);
+            });
+        }
+
+        async function importAccounts(itemId) {
+            lastItemId = itemId;
+            importing = true;
+            button.disabled = true;
+            retry.classList.add('hidden');
+            showStatus('Importando contas...');
+            try {
+                const response = await fetch(button.dataset.importUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ itemId }),
+                });
+                if (!response.ok) throw new Error('Importação indisponível');
+                const result = await response.json();
+                if (result.importadas || result.existentes) {
+                    showStatus(`${result.importadas} conta(s) importada(s); ${result.existentes} já cadastrada(s).${result.ignoradas ? ` ${result.ignoradas} conta(s) ignorada(s).` : ''}`);
+                    await htmx.ajax('GET', button.dataset.listUrl, {target: '#contas-lista', swap: 'innerHTML'});
+                } else {
+                    showStatus('Nenhuma conta bancária em reais disponível. Tente novamente após a sincronização.');
+                    retry.classList.remove('hidden');
+                }
+            } catch (error) {
+                showStatus('Não foi possível importar as contas. Tente novamente.', true);
+                retry.classList.remove('hidden');
+            } finally {
+                importing = false;
+                button.disabled = false;
+            }
+        }
+
+        retry.addEventListener('click', () => {
+            if (lastItemId) importAccounts(lastItemId);
+        });
+
+        document.getElementById('contas-lista').addEventListener('click', async (event) => {
+            const importButton = event.target.closest('[data-pluggy-transactions]');
+            if (!importButton || importButton.disabled) return;
+            importButton.disabled = true;
+            showStatus('Importando transações demo...');
+            try {
+                const response = await fetch(importButton.dataset.pluggyTransactions, { method: 'POST' });
+                const result = await response.json();
+                if (!response.ok) throw new Error(response.status === 409 ? result.detail : 'Falha ao importar transações.');
+                if (result.importadas) {
+                    showStatus(`${result.importadas} transação(ões) importada(s); ${result.pendentes} pendente(s) e ${result.futuras} futura(s) ignorada(s).`);
+                    await htmx.ajax('GET', button.dataset.listUrl, {target: '#contas-lista', swap: 'innerHTML'});
+                } else {
+                    showStatus('Nenhuma transação liquidada disponível. Tente novamente após a sincronização.');
+                }
+            } catch (error) {
+                showStatus(error.message || 'Falha ao importar transações.', true);
+            } finally {
+                importButton.disabled = false;
+            }
+        });
+
+        button.addEventListener('click', async () => {
+            button.disabled = true;
+            showStatus('Preparando conexão...');
+            try {
+                await loadPluggy();
+                const response = await fetch(button.dataset.tokenUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({}),
+                });
+                if (!response.ok) throw new Error('Token indisponível');
+                const { accessToken } = await response.json();
+                if (!accessToken) throw new Error('Token indisponível');
+
+                const pluggyConnect = new window.PluggyConnect({
+                    connectToken: accessToken,
+                    includeSandbox: true,
+                    onSuccess: ({ item }) => {
+                        if (item?.id) {
+                            importAccounts(item.id);
+                        } else {
+                            showStatus('Conexão criada, mas o identificador não foi informado.', true);
+                            button.disabled = false;
+                        }
+                    },
+                    onError: () => {
+                        showStatus('Não foi possível conectar o banco. Tente novamente.', true);
+                        if (!importing) button.disabled = false;
+                    },
+                    onClose: () => {
+                        if (status.textContent === 'Preparando conexão...') status.classList.add('hidden');
+                        if (!importing) button.disabled = false;
+                    },
+                });
+                await pluggyConnect.init();
+            } catch (error) {
+                showStatus('Não foi possível iniciar a conexão. Tente novamente.', true);
+                button.disabled = false;
+            }
+        });
+    })();
+</script>
 {% endblock %}

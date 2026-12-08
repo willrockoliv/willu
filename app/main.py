@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 
 from app.config import get_settings
 from app.database import engine, Base
-from app.routers import dashboard, contas, categorias, transacoes, importacao, chat
+from app.routers import dashboard, contas, categorias, transacoes, importacao, chat, pluggy
 
 
 settings = get_settings()
@@ -27,3 +27,4 @@ app.include_router(categorias.router)
 app.include_router(transacoes.router)
 app.include_router(importacao.router)
 app.include_router(chat.router)
+app.include_router(pluggy.router)

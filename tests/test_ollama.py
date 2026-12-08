@@ -98,6 +98,21 @@ class TestClassificador:
 
 
 class TestChatContexto:
+    def test_saldo_com_historico_importado(self):
+        contas = [{"id": 1, "nome": "Demo", "saldo_inicial": 1050}]
+        transacoes = [
+            {"conta_id": 1, "descricao": "Compra", "categoria": None,
+             "valor_previsto": -100, "valor_realizado": -100,
+             "data_vencimento": date(2026, 1, 1), "data_pagamento": date(2026, 1, 1),
+             "status": "Executada"},
+            {"conta_id": 1, "descricao": "Receita", "categoria": None,
+             "valor_previsto": 50, "valor_realizado": 50,
+             "data_vencimento": date(2026, 1, 2), "data_pagamento": date(2026, 1, 2),
+             "status": "Executada"},
+        ]
+        contexto = montar_contexto_sync(contas, transacoes, date(2026, 1, 2))
+        assert "Demo: R$ 1.000,00" in contexto
+
     def test_contexto_saldo_e_resumo(self):
         contas = [{"id": 1, "nome": "Nubank", "saldo_inicial": 1000}]
         trans = [

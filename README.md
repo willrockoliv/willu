@@ -126,6 +126,20 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 Acesse: **http://localhost:8000**
 
+## Pluggy Connect
+
+Configure `PLUGGY_CLIENT_ID` e `PLUGGY_CLIENT_SECRET` com suas credenciais reais no ambiente do servidor ou no arquivo local `.env`. Nunca inclua essas credenciais no frontend ou no controle de versão. Reinicie a aplicação após alterar as variáveis; no Docker, recrie o serviço `app` para receber os novos valores.
+
+A página **Contas** tem o botão **Conectar banco**, que abre o Pluggy Connect e inclui instituições sandbox. Após a conexão, contas bancárias em reais são importadas com o saldo recebido como saldo inicial. Contas já importadas não são duplicadas nem atualizadas; cartões e moedas estrangeiras não são importados.
+
+Em uma conta demo Pluggy sem lançamentos existentes, **Importar transações demo** importa uma única vez as transações liquidadas em reais disponíveis e recalcula o saldo inicial para preservar o saldo bancário. Transações pendentes e futuras não são importadas. Datas usam UTC; se a data local do servidor for diferente da data UTC, a importação aguarda até que coincidam. O histórico disponibilizado pode ser incompleto, e saldos anteriores à primeira transação importada não são garantidos. Uma conexão em sincronização pode exigir nova tentativa. Contas reais, conciliação, reimportação e sincronização automática de transações ainda não são suportadas.
+
+Para bancos existentes, execute `alembic upgrade head` antes de iniciar a versão atualizada (o `entrypoint.sh` faz isso no Docker).
+
+O frontend pode enviar `POST /api/connect-token` com JSON `{"clientUserId": "identificador-do-usuario"}` (ou `{}` sem identificador). A resposta contém apenas `{"accessToken": "..."}`, para iniciar o Pluggy Connect. O token expira em 30 minutos; solicite um novo para cada conexão.
+
+O aplicativo não possui autenticação própria: proteja o acesso à aplicação e a esse endpoint antes de expô-los em uma rede não confiável.
+
 ## 🤖 IA local (Ollama)
 
 Opcional e desligada por padrão. O serviço `ollama` do `docker-compose.yml` roda 1 modelo por vez (limite de 3 GB de RAM).

@@ -20,6 +20,16 @@
         <p class="text-lg font-bold {% if conta.saldo_inicial >= 0 %}text-accent-600 dark:text-accent-400{% else %}text-red-600 dark:text-red-400{% endif %}">
             R$ {{ "%.2f" | format(conta.saldo_inicial) }}
         </p>
+        {% if conta.pluggy_account_id %}
+            {% if conta.pluggy_importacao_data %}
+            <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">Histórico demo importado desde {{ conta.pluggy_historico_inicio.strftime('%d/%m/%Y') }}.</p>
+            {% else %}
+            <button type="button" data-pluggy-transactions="{{ request.scope.root_path }}/api/pluggy/contas/{{ conta.id }}/importar-transacoes"
+                class="mt-3 text-sm font-medium text-primary-700 dark:text-primary-300 hover:underline disabled:opacity-50">
+                Importar transações demo
+            </button>
+            {% endif %}
+        {% endif %}
     </div>
     {% endfor %}
 </div>

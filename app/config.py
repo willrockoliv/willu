@@ -7,6 +7,8 @@ class Settings(BaseSettings):
     DATABASE_URL_SYNC: str = "postgresql+psycopg2://postgres:postgres@localhost:5432/willu_financas"
     APP_TITLE: str = "Willu - Finanças Pessoais"
     DEBUG: bool = True
+    PLUGGY_CLIENT_ID: str = ""
+    PLUGGY_CLIENT_SECRET: str = ""
 
     # Ollama (LLM local para classificação e chat)
     OLLAMA_ENABLED: bool = False
