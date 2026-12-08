@@ -46,7 +46,7 @@ services:
       DATABASE_URL: "${DATABASE_URL}"
       DATABASE_URL_SYNC: "${DATABASE_URL_SYNC}"
       APP_TITLE: "Willu - Finanças Pessoais"
-      DEBUG: "true"
+      DEBUG: "${DEBUG:-}"
       PLUGGY_CLIENT_ID: "${PLUGGY_CLIENT_ID:-}"
       PLUGGY_CLIENT_SECRET: "${PLUGGY_CLIENT_SECRET:-}"
       OLLAMA_ENABLED: "${OLLAMA_ENABLED:-false}"
@@ -54,7 +54,7 @@ services:
       OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen2.5:1.5b-instruct}"
       OLLAMA_TIMEOUT: "${OLLAMA_TIMEOUT:-30}"
       OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-10m}"
-      UVICORN_ARGS: "--reload"
+      UVICORN_ARGS: "--reload --root-path /willu"
     volumes:
       - ./app:/app/app
       - ./alembic:/app/alembic
