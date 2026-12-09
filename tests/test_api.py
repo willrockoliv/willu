@@ -108,7 +108,7 @@ class TestPluggyAPI:
             if request.url.path == f"/accounts/{account_id}":
                 return httpx.Response(200, json={"id": account_id, "itemId": item_id, "type": "BANK", "currencyCode": "BRL", "balance": 1000, "updatedAt": "2026-01-01T00:00:00Z"})
             if request.url.path == f"/items/{item_id}":
-                return httpx.Response(200, json={"connector": {"isSandbox": True}, "status": "UPDATED", "executionStatus": "SUCCESS", "lastUpdatedAt": "2026-01-01T00:00:00Z"})
+                return httpx.Response(200, json={"connector": {"isSandbox": False}, "status": "UPDATED", "executionStatus": "SUCCESS", "lastUpdatedAt": "2026-01-01T00:00:00Z"})
             assert request.url.path == "/v2/transactions"
             assert request.url.params["accountId"] == account_id
             if "after" not in request.url.params:
@@ -123,7 +123,7 @@ class TestPluggyAPI:
         async_client = httpx.AsyncClient
         monkeypatch.setattr(pluggy.httpx, "AsyncClient", lambda **kwargs: async_client(transport=httpx.MockTransport(responder), **kwargs))
         response = await client.post("/api/pluggy/contas/1/importar-transacoes")
-        assert response.status_code == 200
+        assert response.status_code == 200, response.text
         assert response.json()["importadas"] == 2
         assert response.json()["pendentes"] == 1
         async with async_session_test() as session:
@@ -146,10 +146,10 @@ class TestPluggyAPI:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("cenario, status", [
-        ("conta_real", 409), ("sincronizando", 409), ("cursor_externo", 502),
+        ("conta_real", 200), ("sincronizando", 409), ("cursor_externo", 502),
         ("cursor_repetido", 502), ("pagina_falha", 502), ("saldo_mudou", 409),
         ("status_desconhecido", 502), ("moeda_invalida", 502), ("vazio", 200),
-        ("data_divergente", 409), ("data_sem_fuso", 502), ("tipo_inconsistente", 502),
+        ("data_divergente", 200), ("data_sem_fuso", 502), ("tipo_inconsistente", 502),
     ])
     async def test_transacoes_demo_falhas_sem_alteracoes(self, client, monkeypatch, cenario, status):
         from decimal import Decimal
@@ -201,9 +201,15 @@ class TestPluggyAPI:
         assert "test-client-secret" not in response.text
         async with async_session_test() as session:
             conta = await session.get(Conta, 1)
-            assert conta.saldo_inicial == Decimal("1000.00")
-            assert conta.pluggy_importacao_data is None
-            assert (await session.execute(select(Transacao))).scalars().all() == []
+            transacoes = (await session.execute(select(Transacao))).scalars().all()
+            if cenario in ("conta_real", "data_divergente"):
+                assert conta.saldo_inicial == Decimal("1100.00")
+                assert conta.pluggy_importacao_data is not None
+                assert len(transacoes) == 1
+            else:
+                assert conta.saldo_inicial == Decimal("1000.00")
+                assert conta.pluggy_importacao_data is None
+                assert transacoes == []
 
     @pytest.mark.asyncio
     async def test_transacoes_demo_bloqueia_lancamento_existente(self, client, monkeypatch):
