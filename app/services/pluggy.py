@@ -131,8 +131,6 @@ async def importar_transacoes_demo(conta_id: int, db: AsyncSession) -> dict:
     except (ValueError, TypeError, AttributeError) as exc:
         raise PluggyImportConflict("Identificador de conta Pluggy invalido") from exc
     referencia = datetime.now(timezone.utc).date()
-    if referencia != date.today():
-        raise PluggyImportConflict("Data local difere de UTC; tente novamente quando coincidirem")
     transacoes = {}
     pendentes = 0
     futuras = 0
@@ -158,8 +156,6 @@ async def importar_transacoes_demo(conta_id: int, db: AsyncSession) -> dict:
             item_id = account["itemId"]
             item_id = str(UUID(item_id))
             item = await get_json(f"/items/{item_id}")
-            if item["connector"]["isSandbox"] is not True:
-                raise PluggyImportConflict("Importacao permitida apenas em sandbox")
             if item["status"] != "UPDATED" or item["executionStatus"] != "SUCCESS" or not item["lastUpdatedAt"]:
                 raise PluggyImportConflict("Conexao ainda nao sincronizada")
             saldo = _valor_monetario(account["balance"])
@@ -218,7 +214,6 @@ async def importar_transacoes_demo(conta_id: int, db: AsyncSession) -> dict:
             item_after = await get_json(f"/items/{item_id}")
             if (account_after["id"] != account_id or account_after["itemId"] != item_id
                     or account_after["type"] != "BANK" or account_after["currencyCode"] != "BRL"
-                    or item_after["connector"]["isSandbox"] is not True
                     or account_after["updatedAt"] != account["updatedAt"]
                     or _valor_monetario(account_after["balance"]) != saldo
                     or item_after["lastUpdatedAt"] != item["lastUpdatedAt"]
