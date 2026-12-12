@@ -49,32 +49,35 @@ def _cliente(
     )
 
 
-async def chat_json(
-    mensagens: list[dict],
-    schema: dict,
+async def decidir(
+    estado: dict | str,
+    perguntas: dict[str, dict],
     modelo: str | None = None,
-    num_predict: int = 40,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> str:
-    """Chamada não-streaming com saída restrita a um JSON schema. Retorna o texto bruto."""
+) -> dict:
+    """
+    Consulta um modelo de decisão (ex.: d1-omni) via POST /v1/systemone.
+    Retorna o dict `answers` (chave = nome da pergunta).
+    """
     s = get_settings()
     if not s.OLLAMA_ENABLED:
         raise OllamaIndisponivel("Ollama desabilitado")
     payload = {
-        "model": modelo or s.OLLAMA_MODEL,
-        "messages": mensagens,
-        "stream": False,
-        "format": schema,
+        "model": modelo or s.OLLAMA_CLASSIF_MODEL,
+        "state": estado,
+        "questions": perguntas,
         "keep_alive": s.OLLAMA_KEEP_ALIVE,
-        "options": {"temperature": 0, "num_predict": num_predict, "num_ctx": 1024},
     }
     try:
         async with get_semaforo():
             async with _cliente(transport, timeout=max(s.OLLAMA_TIMEOUT, 60.0)) as client:
-                resp = await client.post("/api/chat", json=payload)
+                resp = await client.post("/v1/systemone", json=payload)
                 resp.raise_for_status()
-                return resp.json()["message"]["content"]
-    except (httpx.HTTPError, KeyError, ValueError) as exc:
+                respostas = resp.json()["answers"]
+                if not isinstance(respostas, dict):
+                    raise ValueError("Resposta inválida do /v1/systemone")
+                return respostas
+    except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
         raise OllamaIndisponivel(str(exc)) from exc
 
 

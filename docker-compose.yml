@@ -20,12 +20,14 @@ services:
     image: ollama/ollama:0.40.21
     restart: unless-stopped
     environment:
-      OLLAMA_MAX_LOADED_MODELS: "1"
+      # chat (qwen2.5 ~1.1 GB) + classificação (d1-omni ~0.85 GB) carregados juntos, sem troca de modelo
+      OLLAMA_MAX_LOADED_MODELS: "2"
       OLLAMA_NUM_PARALLEL: "1"
       OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-10m}"
       OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen2.5:1.5b-instruct}"
-    # Sobe o servidor e baixa o modelo em segundo plano (só baixa se ainda não existir no volume)
-    entrypoint: ["/bin/sh", "-c", "ollama serve & until ollama list >/dev/null 2>&1; do sleep 1; done; ollama pull \"$$OLLAMA_MODEL\"; wait"]
+      OLLAMA_CLASSIF_MODEL: "${OLLAMA_CLASSIF_MODEL:-d1-omni:600m}"
+    # Sobe o servidor e baixa os modelos em segundo plano (só baixa se ainda não existirem no volume)
+    entrypoint: ["/bin/sh", "-c", "ollama serve & until ollama list >/dev/null 2>&1; do sleep 1; done; ollama pull \"$$OLLAMA_MODEL\"; ollama pull \"$$OLLAMA_CLASSIF_MODEL\"; wait"]
     mem_limit: 3g
     volumes:
       - ollama:/root/.ollama
@@ -54,6 +56,9 @@ services:
       OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen2.5:1.5b-instruct}"
       OLLAMA_TIMEOUT: "${OLLAMA_TIMEOUT:-30}"
       OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-10m}"
+      OLLAMA_CLASSIF_MODEL: "${OLLAMA_CLASSIF_MODEL:-d1-omni:600m}"
+      OLLAMA_CLASSIF_MIN_CONF: "${OLLAMA_CLASSIF_MIN_CONF:-0.6}"
+      SYNC_SCHEDULER_ENABLED: "${SYNC_SCHEDULER_ENABLED:-true}"
       UVICORN_ARGS: "--reload --root-path /willu"
     volumes:
       - ./app:/app/app

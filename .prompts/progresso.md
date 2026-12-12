@@ -1,7 +1,20 @@
 # 📋 Willu — Registro de Progresso
 
-> Última atualização: 2026-03-07 (dark mode + filtros com botões)
+> Última atualização: sincronização periódica Pluggy + categorização d1-omni
 > Propósito: Servir de contexto para LLMs nas próximas iterações de desenvolvimento.
+
+---
+
+## Atualização: Categorização com d1-omni + sincronização periódica Pluggy
+
+- **Classificação por IA** passa a usar o modelo de decisão `d1-omni:600m` (`OLLAMA_CLASSIF_MODEL`) via `POST /v1/systemone` (`ollama.decidir`), com perguntas `choice` (categorias do tipo da transação + opção `nenhuma`). Mais de 25 categorias do mesmo tipo → torneio por blocos + rodada final. Confiança = probabilidade da opção escolhida; abaixo de `OLLAMA_CLASSIF_MIN_CONF` (0.6) fica sem categoria. A categoria da Pluggy vai como dica no estado. Chat continua no qwen2.5. `chat_json` removido.
+- `Transacao.categoria_confianca` (Numeric 4,3): preenchida só quando a IA aplicou a categoria (badge `🤖 NN%` na lista); edição manual da categoria limpa o campo.
+- **Sync incremental** `pluggy.sincronizar_conta`: só contas com importação inicial; `dateFrom = última sync (ou importação) − 10 dias`; dedupe por `pluggy_transaction_id`; ignora pendentes/futuras; concilia com Projetada da mesma conta (`_match_fuzzy`, mesmo sinal) mantendo a categoria dela; senão cria Executada e categoriza com d1-omni; recalcula `saldo_inicial` para bater com o saldo do banco; grava `Conta.pluggy_ultima_sync`. Helpers de auth/paginação extraídos de `importar_transacoes_demo` (comportamento mantido).
+- **Agendador** (`services/agendador.py`): loop asyncio no lifespan (`SYNC_SCHEDULER_ENABLED`, verifica a cada 30 s), config na tabela `config_sync` (linha única; padrão ativo, 07:00 BRT). Modos: horários diários (BRT) ou intervalo em horas (1–168). Próxima execução persistida (recupera execução perdida após downtime). Sync e "categorizar pendentes" nunca rodam juntos. Falha em uma conta não derruba as outras; status `sucesso|parcial|erro|ignorado` + resumo JSON.
+- **UI**: painel "Sincronização automática" na página Contas (`/sincronizacao/painel|config|executar|categorizar`, HTMX, sempre 200 com aviso), com polling enquanto roda e atualização da lista de contas ao terminar.
+- Migração `c4e7a9d21f03`. `tzdata` adicionado ao `requirements.txt`. Compose: Ollama baixa os dois modelos e mantém até 2 carregados.
+- Testes: `test_ollama.py` reescrito para a API do d1-omni; novo `test_sincronizacao.py`. Suíte esperada: ~261 testes. ⚠️ Não foi possível executar o pytest no ambiente desta sessão (venv inacessível, instalação de dependências bloqueada) — apenas checagem de sintaxe e smoke das funções puras. Rodar `pytest tests/ -v` antes do merge.
+- Débitos: agendador roda no processo web (com vários workers do Uvicorn executaria em duplicidade — sem lock no banco); qualidade do d1-omni em descrições PT-BR ainda não validada com dados reais; contas reais continuam exigindo a importação inicial manual.
 
 ---
 

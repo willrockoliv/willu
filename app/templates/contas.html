@@ -38,8 +38,11 @@
         </form>
     </div>
 
+    <!-- Sincronização automática -->
+    <div hx-get="{{ request.scope.root_path }}/sincronizacao/painel" hx-trigger="load" hx-swap="outerHTML"></div>
+
     <!-- Lista -->
-    <div id="contas-lista">
+    <div id="contas-lista" hx-get="{{ request.scope.root_path }}/contas/lista" hx-trigger="contasAtualizadas from:body" hx-swap="innerHTML">
         {% include "partials/contas_lista.html" %}
     </div>
 </div>
