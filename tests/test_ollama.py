@@ -16,9 +16,14 @@ from app.services.chat_financeiro import (
     montar_mensagens_sync,
 )
 from app.services.classificador_llm import (
+    MAX_CATEGORIAS_POR_PERGUNTA,
+    OPCAO_NENHUMA,
     ClassificadorLLM,
-    montar_prompt_sync,
-    parse_resposta_sync,
+    categorias_do_tipo_sync,
+    categorizar_transacoes,
+    montar_estado_sync,
+    montar_perguntas_sync,
+    parse_decisao_sync,
 )
 
 CATS = [
@@ -37,64 +42,168 @@ def _linha(desc="PAG MERCADO XYZ", valor=-50.0):
     return LinhaExtrato(data=date(2026, 1, 10), descricao=desc, valor=valor)
 
 
-def _transport(content=None, status=200, chamadas=None):
+def _resposta(escolha="c1", prob=0.9):
+    return {"type": "choice", "choice": escolha, "probabilities": {escolha: prob}, "confidence": prob}
+
+
+def _transport(escolha="c1", prob=0.9, status=200, chamadas=None, decisor=None):
+    """Mock do /v1/systemone: responde `escolha` para todas as perguntas (ou usa `decisor(perguntas)`)."""
+
     def handler(request: httpx.Request) -> httpx.Response:
+        corpo = json.loads(request.content)
         if chamadas is not None:
-            chamadas.append(request)
+            chamadas.append(corpo)
         if status != 200:
             return httpx.Response(status)
-        return httpx.Response(200, json={"message": {"content": content}})
+        perguntas = corpo["questions"]
+        if decisor:
+            return httpx.Response(200, json={"answers": decisor(perguntas)})
+        return httpx.Response(200, json={"answers": {n: _resposta(escolha, prob) for n in perguntas}})
 
     return httpx.MockTransport(handler)
 
 
-class TestPromptEParse:
-    def test_prompt_filtra_categorias_pelo_sinal(self):
-        msgs = montar_prompt_sync(_linha(valor=-10), CATS)
-        texto = msgs[1]["content"]
-        assert "1|Mercado" in texto and "3|Salário" not in texto
+class TestPerguntasEParse:
+    def test_filtra_categorias_pelo_sinal(self):
+        assert [c["id"] for c in categorias_do_tipo_sync(CATS, -10)] == [1, 2]
+        assert [c["id"] for c in categorias_do_tipo_sync(CATS, 10)] == [3]
 
-    def test_parse_valido(self):
-        assert parse_resposta_sync('{"categoria_id": 1}', CATS, -10)["nome"] == "Mercado"
+    def test_estado_com_dica_do_banco(self):
+        estado = montar_estado_sync(" UBER *TRIP ", -23.5, "Transporte por app")
+        assert estado == {
+            "descricao": "UBER *TRIP", "valor": "R$ 23.50", "tipo": "Despesa",
+            "categoria_do_banco": "Transporte por app",
+        }
+        assert "categoria_do_banco" not in montar_estado_sync("PIX", 10)
 
-    @pytest.mark.parametrize("texto", ["lixo", '{"categoria_id": 99}', '{"categoria_id": 0}', "{}"])
-    def test_parse_invalido(self, texto):
-        assert parse_resposta_sync(texto, CATS, -10) is None
+    def test_pergunta_choice_com_opcao_nenhuma(self):
+        perguntas = montar_perguntas_sync(CATS[:2])
+        assert list(perguntas) == ["bloco_0"]
+        assert perguntas["bloco_0"]["type"] == "choice"
+        assert perguntas["bloco_0"]["criteria"] == {"c1": "Mercado", "c2": "Transporte", OPCAO_NENHUMA: "Nenhuma das categorias listadas"}
 
-    def test_parse_tipo_incompativel(self):
-        assert parse_resposta_sync('{"categoria_id": 3}', CATS, -10) is None
+    def test_mais_de_25_categorias_viram_blocos(self):
+        cats = [{"id": i, "nome": f"C{i}", "tipo": "Despesa"} for i in range(1, 31)]
+        perguntas = montar_perguntas_sync(cats)
+        assert list(perguntas) == ["bloco_0", "bloco_1"]
+        assert len(perguntas["bloco_0"]["criteria"]) == MAX_CATEGORIAS_POR_PERGUNTA + 1
+        assert len(perguntas["bloco_1"]["criteria"]) == 6
+
+    def test_parse_valido_usa_probabilidade_da_escolha(self):
+        r = parse_decisao_sync({"choice": "c2", "probabilities": {"c2": 0.7, "c1": 0.2}, "confidence": 0.5}, CATS)
+        assert (r.categoria["nome"], r.confianca) == ("Transporte", 0.7)
+
+    @pytest.mark.parametrize("resposta", [
+        None, "lixo", {}, {"choice": OPCAO_NENHUMA, "confidence": 0.9}, {"choice": "c99", "confidence": 0.9},
+        {"choice": "cx", "confidence": 0.9}, {"choice": "c1"}, {"choice": "c1", "confidence": 1.5},
+    ])
+    def test_parse_invalido(self, resposta):
+        assert parse_decisao_sync(resposta, CATS) is None
 
 
 class TestClassificador:
     async def test_desabilitado_nao_chama(self):
         chamadas = []
-        c = ClassificadorLLM(CATS, transport=_transport('{"categoria_id": 1}', chamadas=chamadas))
-        assert await c.classificar(_linha()) is None
+        c = ClassificadorLLM(CATS, transport=_transport(chamadas=chamadas))
+        assert await c.classificar("PAG MERCADO", -10) is None
         assert chamadas == []
 
+    async def test_envia_modelo_estado_e_so_categorias_do_tipo(self, ollama_on):
+        chamadas = []
+        c = ClassificadorLLM(CATS, transport=_transport(chamadas=chamadas))
+        r = await c.classificar("PAG MERCADO", -10, "Supermercado")
+        assert (r.categoria["id"], r.confianca) == (1, 0.9)
+        corpo = chamadas[0]
+        assert corpo["model"] == get_settings().OLLAMA_CLASSIF_MODEL
+        assert corpo["state"]["categoria_do_banco"] == "Supermercado"
+        assert "c3" not in corpo["questions"]["bloco_0"]["criteria"]
+
+    async def test_abaixo_da_confianca_minima(self, ollama_on):
+        c = ClassificadorLLM(CATS, transport=_transport(prob=0.59), confianca_minima=0.6)
+        assert await c.classificar("PAG MERCADO", -10) is None
+
+    async def test_nenhuma(self, ollama_on):
+        c = ClassificadorLLM(CATS, transport=_transport(escolha=OPCAO_NENHUMA))
+        assert await c.classificar("PAG MERCADO", -10) is None
+
+    async def test_torneio_com_mais_de_25_categorias(self, ollama_on):
+        cats = [{"id": i, "nome": f"C{i}", "tipo": "Despesa"} for i in range(1, 31)]
+        chamadas = []
+
+        def decisor(perguntas):
+            if "final" in perguntas:
+                return {"final": _resposta("c28", 0.8)}
+            return {"bloco_0": _resposta("c5", 0.9), "bloco_1": _resposta("c28", 0.95)}
+
+        c = ClassificadorLLM(cats, transport=_transport(chamadas=chamadas, decisor=decisor))
+        r = await c.classificar("X", -10)
+        assert (r.categoria["id"], r.confianca) == (28, 0.8)
+        assert len(chamadas) == 2
+        assert set(chamadas[1]["questions"]["final"]["criteria"]) == {"c5", "c28", OPCAO_NENHUMA}
+
     async def test_aplica_em_nova(self, ollama_on):
-        c = ClassificadorLLM(CATS, transport=_transport('{"categoria_id": 1}'))
+        c = ClassificadorLLM(CATS, transport=_transport())
         s = await c.aplicar(SugestaoConciliacao(linha_extrato=_linha(), origem="nova"))
-        assert (s.origem, s.categoria_id, s.categoria_nome) == ("llm", 1, "Mercado")
+        assert (s.origem, s.categoria_id, s.categoria_nome, s.score) == ("llm", 1, "Mercado", 90.0)
 
     async def test_nao_altera_outras_origens(self, ollama_on):
-        c = ClassificadorLLM(CATS, transport=_transport('{"categoria_id": 1}'))
+        c = ClassificadorLLM(CATS, transport=_transport())
         s = await c.aplicar(SugestaoConciliacao(linha_extrato=_linha(), origem="fuzzy"))
         assert s.origem == "fuzzy"
 
     async def test_cache_por_descricao(self, ollama_on):
         chamadas = []
-        c = ClassificadorLLM(CATS, transport=_transport('{"categoria_id": 1}', chamadas=chamadas))
-        await c.classificar(_linha())
-        await c.classificar(_linha("pag mercado xyz"))
+        c = ClassificadorLLM(CATS, transport=_transport(chamadas=chamadas))
+        await c.classificar("PAG MERCADO XYZ", -10)
+        await c.classificar("pag mercado xyz", -20)
         assert len(chamadas) == 1
 
     async def test_falha_ativa_circuit_breaker(self, ollama_on):
         chamadas = []
-        c = ClassificadorLLM(CATS, transport=_transport(status=500, chamadas=chamadas))
-        assert await c.classificar(_linha("A")) is None
-        assert await c.classificar(_linha("B")) is None
+        c = ClassificadorLLM(CATS, transport=_transport(status=404, chamadas=chamadas))
+        assert await c.classificar("A", -10) is None
+        assert await c.classificar("B", -10) is None
         assert c.quebrado and len(chamadas) == 1
+
+
+class TestCategorizarTransacoes:
+    async def _dados(self, db):
+        from app.models.categoria import Categoria, NaturezaCategoria, TipoCategoria
+        from app.models.conta import Conta
+        from app.models.transacao import StatusTransacao, Transacao
+
+        conta = Conta(nome="Banco", saldo_inicial=0)
+        cat = Categoria(nome="Mercado", tipo=TipoCategoria.DESPESA, natureza=NaturezaCategoria.VARIAVEL)
+        db.add_all([conta, cat])
+        await db.flush()
+        nova = Transacao(conta_id=conta.id, descricao="PAG MERCADO", valor_previsto=-50,
+                         data_vencimento=date(2026, 1, 10), status=StatusTransacao.EXECUTADA)
+        ja_categorizada = Transacao(conta_id=conta.id, descricao="OUTRA", valor_previsto=-10, categoria_id=cat.id,
+                                    data_vencimento=date(2026, 1, 10), status=StatusTransacao.EXECUTADA)
+        db.add_all([nova, ja_categorizada])
+        await db.flush()
+        return cat, nova, ja_categorizada
+
+    async def test_grava_categoria_e_confianca(self, db_session, ollama_on):
+        cat, nova, ja = await self._dados(db_session)
+        chamadas = []
+        resumo = await categorizar_transacoes(
+            db_session, [(nova, "Supermercado"), (ja, None)], transport=_transport(f"c{cat.id}", 0.85, chamadas=chamadas)
+        )
+        assert resumo == {"categorizadas": 1, "sem_categoria": 0, "ia_indisponivel": False}
+        assert nova.categoria_id == cat.id and float(nova.categoria_confianca) == 0.85
+        assert ja.categoria_confianca is None and len(chamadas) == 1
+
+    async def test_ia_desligada(self, db_session):
+        _, nova, _ = await self._dados(db_session)
+        resumo = await categorizar_transacoes(db_session, [(nova, None)])
+        assert resumo == {"categorizadas": 0, "sem_categoria": 1, "ia_indisponivel": True}
+        assert nova.categoria_id is None
+
+    async def test_ollama_fora(self, db_session, ollama_on):
+        _, nova, _ = await self._dados(db_session)
+        resumo = await categorizar_transacoes(db_session, [(nova, None)], transport=_transport(status=500))
+        assert resumo == {"categorizadas": 0, "sem_categoria": 1, "ia_indisponivel": True}
 
 
 class TestChatContexto:
