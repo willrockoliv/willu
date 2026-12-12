@@ -4,6 +4,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.database import get_db
 from app.models.transacao import Transacao, StatusTransacao
@@ -29,7 +30,7 @@ async def listar_transacoes(
     mes = mes or hoje.month
     ano = ano or hoje.year
 
-    query = select(Transacao).order_by(Transacao.data_vencimento.desc())
+    query = select(Transacao).options(selectinload(Transacao.categoria)).order_by(Transacao.data_vencimento.desc())
 
     if conta_id:
         query = query.where(Transacao.conta_id == conta_id)
@@ -92,7 +93,7 @@ async def lista_transacoes_partial(
     mes = mes or hoje.month
     ano = ano or hoje.year
 
-    query = select(Transacao).order_by(Transacao.data_vencimento.desc())
+    query = select(Transacao).options(selectinload(Transacao.categoria)).order_by(Transacao.data_vencimento.desc())
     if conta_id:
         query = query.where(Transacao.conta_id == conta_id)
     if natureza:
