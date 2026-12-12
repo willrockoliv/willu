@@ -7,9 +7,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models.conta import Conta
 from app.schemas.conta import ContaCreate, ContaUpdate
+from app.services.agendador import formatar_brt
 
 router = APIRouter(prefix="/contas", tags=["Contas"])
 templates = Jinja2Templates(directory="app/templates")
+templates.env.filters["data_brt"] = formatar_brt
 
 
 @router.get("/", response_class=HTMLResponse)

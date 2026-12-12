@@ -1,0 +1,122 @@
+<!-- Painel de sincronização automática Pluggy + categorização por IA -->
+<div id="sincronizacao-painel"
+    {% if rodando %}hx-get="{{ request.scope.root_path }}/sincronizacao/painel?acompanhando=1" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}
+    class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5 space-y-4">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+            <h2 class="text-sm font-semibold text-gray-700 dark:text-gray-200">Sincronização automática</h2>
+            <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                Lê novas transações das contas conectadas pela Pluggy e categoriza com IA ({{ modelo_ia }}).
+                A Pluggy atualiza os dados do banco cerca de 1x por dia.
+            </p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+            <button type="button" hx-post="{{ request.scope.root_path }}/sincronizacao/executar"
+                hx-target="#sincronizacao-painel" hx-swap="outerHTML"
+                {% if rodando or not pluggy_configurada %}disabled{% endif %}
+                class="px-3 py-2 bg-primary-600 hover:bg-primary-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors">
+                Sincronizar agora
+            </button>
+            <button type="button" hx-post="{{ request.scope.root_path }}/sincronizacao/categorizar"
+                hx-target="#sincronizacao-painel" hx-swap="outerHTML"
+                {% if rodando or not ia_habilitada %}disabled{% endif %}
+                class="px-3 py-2 border border-primary-600 text-primary-700 dark:text-primary-300 hover:bg-primary-50 dark:hover:bg-gray-700 disabled:opacity-50 text-sm font-medium rounded-lg transition-colors">
+                🤖 Categorizar pendentes
+            </button>
+        </div>
+    </div>
+
+    {% if mensagem %}<p class="text-sm text-accent-700 dark:text-accent-400" role="status">{{ mensagem }}</p>{% endif %}
+    {% if erro %}<p class="text-sm text-red-700 dark:text-red-400" role="alert">{{ erro }}</p>{% endif %}
+    {% if not pluggy_configurada %}<p class="text-xs text-amber-700 dark:text-amber-400">Pluggy não configurada no servidor: a sincronização será ignorada.</p>{% endif %}
+    {% if not ia_habilitada %}<p class="text-xs text-amber-700 dark:text-amber-400">IA desabilitada: transações novas ficarão sem categoria.</p>{% endif %}
+
+    {% if rodando %}
+    <p class="text-sm text-gray-700 dark:text-gray-300" role="status" aria-live="polite">
+        ⏳ {% if rodando == 'sync' %}Sincronizando transações...{% else %}Categorizando transações pendentes...{% endif %}
+    </p>
+    {% endif %}
+
+    <form hx-post="{{ request.scope.root_path }}/sincronizacao/config" hx-target="#sincronizacao-painel" hx-swap="outerHTML"
+        class="flex flex-wrap items-end gap-3">
+        <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
+            <input type="checkbox" name="ativo" {% if config.ativo %}checked{% endif %}
+                class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
+            Ativa
+        </label>
+        <div class="w-full sm:w-44">
+            <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Modo</label>
+            <select name="modo" class="w-full rounded-lg border-gray-300 shadow-sm focus:ring-primary-500 focus:border-primary-500 text-sm">
+                <option value="horarios" {% if modo == 'horarios' %}selected{% endif %}>Horários diários</option>
+                <option value="intervalo" {% if modo == 'intervalo' %}selected{% endif %}>A cada N horas</option>
+            </select>
+        </div>
+        <div class="w-full sm:w-48">
+            <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Horários (BRT, HH:MM)</label>
+            <input type="text" name="horarios" value="{{ config.horarios }}" placeholder="07:00, 19:00"
+                class="w-full rounded-lg border-gray-300 shadow-sm focus:ring-primary-500 focus:border-primary-500 text-sm">
+        </div>
+        <div class="w-full sm:w-32">
+            <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Intervalo (h)</label>
+            <input type="number" name="intervalo_horas" min="1" max="168" value="{{ config.intervalo_horas }}"
+                class="w-full rounded-lg border-gray-300 shadow-sm focus:ring-primary-500 focus:border-primary-500 text-sm">
+        </div>
+        <button type="submit" class="w-full sm:w-auto px-4 py-2 bg-gray-800 hover:bg-gray-900 dark:bg-gray-600 dark:hover:bg-gray-500 text-white text-sm font-medium rounded-lg transition-colors">
+            Salvar
+        </button>
+    </form>
+
+    <dl class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+        <div>
+            <dt class="text-xs text-gray-500 dark:text-gray-400">Última execução</dt>
+            <dd class="text-gray-800 dark:text-gray-100">
+                {{ ultima_execucao or "—" }}
+                {% if config.ultimo_status %}
+                <span class="ml-1 text-xs px-1.5 py-0.5 rounded
+                    {% if config.ultimo_status == 'sucesso' %}bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300
+                    {% elif config.ultimo_status == 'erro' %}bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300
+                    {% else %}bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300{% endif %}">
+                    {{ config.ultimo_status }}
+                </span>
+                {% endif %}
+            </dd>
+        </div>
+        <div>
+            <dt class="text-xs text-gray-500 dark:text-gray-400">Próxima execução</dt>
+            <dd class="text-gray-800 dark:text-gray-100">{% if config.ativo %}{{ proxima_execucao or "em breve" }}{% else %}desativada{% endif %}</dd>
+        </div>
+        {% if resumo %}
+        <div>
+            <dt class="text-xs text-gray-500 dark:text-gray-400">Resultado</dt>
+            <dd class="text-gray-800 dark:text-gray-100">
+                {% if resumo.erro %}{{ resumo.erro }}
+                {% elif resumo.motivo %}{{ resumo.motivo }}
+                {% else %}
+                {{ resumo.novas }} nova(s), {{ resumo.conciliadas }} conciliada(s), {{ resumo.categorizadas }} categorizada(s) pela IA
+                {% if resumo.sem_categoria %}, {{ resumo.sem_categoria }} sem categoria{% endif %}
+                {% if resumo.erros %}, {{ resumo.erros }} conta(s) com erro{% endif %}
+                {% if resumo.ia_indisponivel %} — IA indisponível{% endif %}
+                {% endif %}
+            </dd>
+        </div>
+        {% endif %}
+    </dl>
+
+    {% if resumo and resumo.contas %}
+    <ul class="text-xs text-gray-500 dark:text-gray-400 space-y-0.5">
+        {% for item in resumo.contas %}
+        <li>
+            {% if item.erro %}⚠️ Conta #{{ item.conta_id }}: {{ item.erro }}
+            {% else %}{{ item.conta }}: {{ item.novas }} nova(s), {{ item.conciliadas }} conciliada(s){% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+
+    {% if ultima_categorizacao %}
+    <p class="text-xs text-gray-500 dark:text-gray-400">
+        Última categorização de pendentes: {{ ultima_categorizacao.categorizadas }} categorizada(s),
+        {{ ultima_categorizacao.sem_categoria }} sem categoria{% if ultima_categorizacao.ia_indisponivel %} — IA indisponível{% endif %}.
+    </p>
+    {% endif %}
+</div>

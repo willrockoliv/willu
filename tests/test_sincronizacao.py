@@ -1,0 +1,390 @@
+"""Sincronização periódica Pluggy + categorização por IA (Pluggy e Ollama mockados via httpx.MockTransport)."""
+
+import asyncio
+import json
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from app.config import get_settings
+from app.models.categoria import Categoria, NaturezaCategoria, TipoCategoria
+from app.models.config_sync import ConfigSync
+from app.models.conta import Conta
+from app.models.transacao import StatusTransacao, Transacao
+from app.services import agendador, pluggy
+from app.services.agendador import (
+    ConfigInvalida,
+    calcular_proxima_execucao_sync,
+    parse_horarios_sync,
+)
+from tests.conftest import async_session_test
+
+UTC = timezone.utc
+CONTA_A = "00000000-0000-4000-8000-00000000000a"
+CONTA_B = "00000000-0000-4000-8000-00000000000b"
+ITEM = "00000000-0000-4000-8000-000000000002"
+
+
+@pytest.fixture(autouse=True)
+def _estado_agendador(monkeypatch):
+    monkeypatch.setattr(agendador, "_rodando", None)
+    monkeypatch.setattr(agendador, "ultima_categorizacao", None)
+
+
+@pytest.fixture
+def pluggy_on(monkeypatch):
+    monkeypatch.setattr(get_settings(), "PLUGGY_CLIENT_ID", "test-client-id")
+    monkeypatch.setattr(get_settings(), "PLUGGY_CLIENT_SECRET", "test-client-secret")
+
+
+@pytest.fixture
+def pluggy_off(monkeypatch):
+    monkeypatch.setattr(get_settings(), "PLUGGY_CLIENT_ID", "")
+    monkeypatch.setattr(get_settings(), "PLUGGY_CLIENT_SECRET", "")
+
+
+@pytest.fixture
+def ollama_on(monkeypatch):
+    monkeypatch.setattr(get_settings(), "OLLAMA_ENABLED", True)
+
+
+def _txn(tid, account, amount, dia, status="POSTED", categoria=None, descricao=None):
+    dados = {
+        "id": tid, "accountId": account, "description": descricao or tid, "amount": amount,
+        "date": dia.isoformat() + "T12:00:00Z", "currencyCode": "BRL", "status": status,
+        "type": "DEBIT" if amount < 0 else "CREDIT",
+    }
+    if categoria:
+        dados["category"] = categoria
+    return dados
+
+
+def _mock_http(monkeypatch, transacoes: dict, saldos: dict, escolha=None, falhar=(), requisicoes=None):
+    """Um único MockTransport para Pluggy (api.pluggy.ai) e Ollama (/v1/systemone)."""
+
+    def responder(request: httpx.Request) -> httpx.Response:
+        if requisicoes is not None:
+            requisicoes.append(request)
+        caminho = request.url.path
+        if caminho == "/v1/systemone":
+            corpo = json.loads(request.content)
+            nome = next(iter(corpo["questions"]))
+            alvo = escolha(corpo) if callable(escolha) else escolha
+            return httpx.Response(200, json={"answers": {nome: {
+                "type": "choice", "choice": alvo, "probabilities": {alvo: 0.9}, "confidence": 0.9}}})
+        if caminho == "/auth":
+            return httpx.Response(200, json={"apiKey": "test-api-key"})
+        if caminho.startswith("/accounts/"):
+            account = caminho.rsplit("/", 1)[1]
+            if account in falhar:
+                return httpx.Response(500)
+            return httpx.Response(200, json={"id": account, "itemId": ITEM, "type": "BANK", "currencyCode": "BRL",
+                                              "balance": saldos[account], "updatedAt": "2026-01-01T00:00:00Z"})
+        assert caminho == "/v2/transactions"
+        account = request.url.params["accountId"]
+        return httpx.Response(200, json={"results": transacoes.get(account, []), "next": None})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        pluggy.httpx, "AsyncClient",
+        lambda **kw: real(**{**kw, "transport": kw.get("transport") or httpx.MockTransport(responder)}),
+    )
+
+
+async def _cenario():
+    hoje = date.today()
+    async with async_session_test() as db:
+        moradia = Categoria(nome="Moradia", tipo=TipoCategoria.DESPESA, natureza=NaturezaCategoria.FIXA)
+        transporte = Categoria(nome="Transporte", tipo=TipoCategoria.DESPESA, natureza=NaturezaCategoria.VARIAVEL)
+        conta = Conta(nome="Banco A", saldo_inicial=0, pluggy_account_id=CONTA_A,
+                      pluggy_importacao_data=hoje - timedelta(days=5), pluggy_historico_inicio=hoje - timedelta(days=30))
+        sem_import = Conta(nome="Banco B", saldo_inicial=0, pluggy_account_id=CONTA_B)
+        db.add_all([moradia, transporte, conta, sem_import])
+        await db.flush()
+        db.add_all([
+            Transacao(conta_id=conta.id, descricao="Antiga", valor_previsto=-100, valor_realizado=-100,
+                      data_vencimento=hoje - timedelta(days=6), data_pagamento=hoje - timedelta(days=6),
+                      status=StatusTransacao.EXECUTADA, pluggy_transaction_id="txn-old"),
+            Transacao(conta_id=conta.id, descricao="Aluguel", valor_previsto=-1000, categoria_id=moradia.id,
+                      data_vencimento=hoje - timedelta(days=2), status=StatusTransacao.PROJETADA),
+        ])
+        await db.commit()
+        return conta.id, sem_import.id, moradia.id, transporte.id
+
+
+class TestHorarios:
+    def test_parse_ordena_e_remove_repetidos(self):
+        assert parse_horarios_sync("19:00, 7:00;07:00") == [time(7), time(19)]
+
+    @pytest.mark.parametrize("texto", ["", " , ", "25:00", "7h", "07:5", "ab:cd"])
+    def test_parse_invalido(self, texto):
+        with pytest.raises(ConfigInvalida):
+            parse_horarios_sync(texto)
+
+    @pytest.mark.parametrize("agora, esperado", [
+        # 06:00 BRT → 07:00 BRT do mesmo dia (10:00 UTC)
+        (datetime(2026, 1, 10, 9, 0, tzinfo=UTC), datetime(2026, 1, 10, 10, 0, tzinfo=UTC)),
+        # exatamente 07:00 BRT → dia seguinte
+        (datetime(2026, 1, 10, 10, 0, tzinfo=UTC), datetime(2026, 1, 11, 10, 0, tzinfo=UTC)),
+        # 23:30 BRT do dia 10 (já 02:30 UTC do dia 11) → 07:00 BRT do dia 11
+        (datetime(2026, 1, 11, 2, 30, tzinfo=UTC), datetime(2026, 1, 11, 10, 0, tzinfo=UTC)),
+    ])
+    def test_proxima_padrao_7h_brt(self, agora, esperado):
+        assert calcular_proxima_execucao_sync(True, "horarios", "07:00", 24, agora) == esperado
+
+    def test_proxima_com_varios_horarios(self):
+        agora = datetime(2026, 1, 10, 11, 0, tzinfo=UTC)  # 08:00 BRT
+        assert calcular_proxima_execucao_sync(True, "horarios", "07:00, 19:00", 24, agora) == datetime(2026, 1, 10, 22, 0, tzinfo=UTC)
+
+    def test_proxima_intervalo(self):
+        agora = datetime(2026, 1, 10, 3, 0, tzinfo=UTC)
+        ultima = datetime(2026, 1, 10, 0, 0, tzinfo=UTC)
+        assert calcular_proxima_execucao_sync(True, "intervalo", "07:00", 6, agora, ultima) == datetime(2026, 1, 10, 6, 0, tzinfo=UTC)
+        assert calcular_proxima_execucao_sync(True, "intervalo", "07:00", 6, agora) == agora + timedelta(hours=6)
+        # atrasada (servidor ficou fora do ar) → roda já
+        assert calcular_proxima_execucao_sync(True, "intervalo", "07:00", 1, agora, ultima) == agora
+
+    def test_inativa(self):
+        assert calcular_proxima_execucao_sync(False, "horarios", "07:00", 24, datetime.now(UTC)) is None
+
+
+class TestSincronizacaoPluggy:
+    async def test_sincroniza_concilia_categoriza_e_ajusta_saldo(self, client, monkeypatch, pluggy_on, ollama_on):
+        conta_id, sem_import_id, moradia_id, transporte_id = await _cenario()
+        hoje = date.today()
+        requisicoes = []
+        _mock_http(monkeypatch, {CONTA_A: [
+            _txn("txn-old", CONTA_A, -100, hoje - timedelta(days=6)),
+            _txn("txn-aluguel", CONTA_A, -1000, hoje - timedelta(days=1), descricao="PIX ALUGUEL"),
+            _txn("txn-uber", CONTA_A, -25, hoje, categoria="Taxi and ride-hailing", descricao="UBER *TRIP"),
+            _txn("txn-pendente", CONTA_A, -10, hoje, status="PENDING"),
+            _txn("txn-futura", CONTA_A, -10, hoje + timedelta(days=3)),
+        ]}, {CONTA_A: 500}, escolha=f"c{transporte_id}", requisicoes=requisicoes)
+
+        resumo = await agendador.sincronizar_todas(async_session_test)
+
+        assert (resumo["novas"], resumo["conciliadas"], resumo["categorizadas"], resumo["erros"]) == (1, 1, 1, 0)
+        assert [c["conta_id"] for c in resumo["contas"]] == [conta_id]  # conta sem importação inicial é ignorada
+        assert (resumo["contas"][0]["pendentes"], resumo["contas"][0]["futuras"]) == (1, 1)
+        listagens = [r for r in requisicoes if r.url.path == "/v2/transactions"]
+        assert listagens[0].url.params["dateFrom"] == (hoje - timedelta(days=15)).isoformat()
+        decisao = json.loads(next(r for r in requisicoes if r.url.path == "/v1/systemone").content)
+        assert decisao["state"]["categoria_do_banco"] == "Taxi and ride-hailing"
+
+        async with async_session_test() as db:
+            transacoes = {t.pluggy_transaction_id: t for t in (await db.execute(select(Transacao))).scalars().all()}
+            assert set(transacoes) == {"txn-old", "txn-aluguel", "txn-uber"}
+            aluguel = transacoes["txn-aluguel"]
+            assert (aluguel.descricao, aluguel.status, aluguel.categoria_id) == ("Aluguel", StatusTransacao.EXECUTADA, moradia_id)
+            assert aluguel.categoria_confianca is None and aluguel.data_pagamento == hoje - timedelta(days=1)
+            uber = transacoes["txn-uber"]
+            assert (uber.categoria_id, uber.categoria_confianca) == (transporte_id, Decimal("0.900"))
+            conta = await db.get(Conta, conta_id)
+            assert conta.saldo_inicial == Decimal("1625.00")  # 500 − (−100 −1000 −25)
+            assert conta.pluggy_ultima_sync is not None
+            assert (await db.get(Conta, sem_import_id)).pluggy_ultima_sync is None
+
+        requisicoes.clear()
+        resumo = await agendador.sincronizar_todas(async_session_test)
+        assert (resumo["novas"], resumo["conciliadas"]) == (0, 0)
+        listagem = next(r for r in requisicoes if r.url.path == "/v2/transactions")
+        assert listagem.url.params["dateFrom"] == (datetime.now(UTC).date() - timedelta(days=10)).isoformat()
+        assert not any(r.url.path == "/v1/systemone" for r in requisicoes)
+
+    async def test_sem_ia_transacoes_ficam_sem_categoria(self, client, monkeypatch, pluggy_on):
+        await _cenario()
+        _mock_http(monkeypatch, {CONTA_A: [_txn("txn-uber", CONTA_A, -25, date.today())]}, {CONTA_A: 500})
+        resumo = await agendador.sincronizar_todas(async_session_test)
+        assert (resumo["novas"], resumo["categorizadas"], resumo["sem_categoria"], resumo["ia_indisponivel"]) == (1, 0, 1, True)
+
+    async def test_erro_em_uma_conta_nao_derruba_as_outras(self, client, monkeypatch, pluggy_on):
+        conta_id, sem_import_id, *_ = await _cenario()
+        async with async_session_test() as db:
+            (await db.get(Conta, sem_import_id)).pluggy_importacao_data = date.today()
+            await db.commit()
+        _mock_http(monkeypatch, {CONTA_A: [_txn("txn-uber", CONTA_A, -25, date.today())]},
+                   {CONTA_A: 500, CONTA_B: 0}, falhar={CONTA_B})
+
+        resumo = await agendador.executar_sync(async_session_test)
+
+        assert (resumo["novas"], resumo["erros"]) == (1, 1)
+        assert resumo["contas"][1] == {"conta_id": sem_import_id, "erro": "Falha na comunicação com a Pluggy"}
+        async with async_session_test() as db:
+            config = await db.get(ConfigSync, 1)
+            assert config.ultimo_status == "parcial"
+            assert json.loads(config.ultimo_resumo)["novas"] == 1
+            assert config.ultima_execucao is not None and config.proxima_execucao is not None
+            assert (await db.get(Conta, sem_import_id)).pluggy_ultima_sync is None
+
+    async def test_pluggy_nao_configurada(self, client, pluggy_off):
+        resumo = await agendador.executar_sync(async_session_test)
+        assert resumo["motivo"] == "Pluggy não configurada"
+        async with async_session_test() as db:
+            assert (await db.get(ConfigSync, 1)).ultimo_status == "ignorado"
+
+    async def test_categorizar_pendentes(self, client, monkeypatch, ollama_on):
+        conta_id, _, moradia_id, transporte_id = await _cenario()
+        async with async_session_test() as db:
+            db.add(Transacao(conta_id=conta_id, descricao="UBER", valor_previsto=-30,
+                             data_vencimento=date.today(), status=StatusTransacao.EXECUTADA))
+            await db.commit()
+        _mock_http(monkeypatch, {}, {}, escolha=f"c{transporte_id}")
+
+        resumo = await agendador.categorizar_pendentes(async_session_test)
+
+        assert (resumo["categorizadas"], resumo["sem_categoria"]) == (2, 0)
+        assert agendador.ultima_categorizacao is resumo
+        async with async_session_test() as db:
+            transacoes = (await db.execute(select(Transacao))).scalars().all()
+            assert all(t.categoria_id is not None for t in transacoes)
+            aluguel = next(t for t in transacoes if t.descricao == "Aluguel")
+            assert (aluguel.categoria_id, aluguel.categoria_confianca) == (moradia_id, None)
+
+
+class TestLoopAgendador:
+    async def _config(self, **campos):
+        async with async_session_test() as db:
+            config = await agendador.obter_config(db)
+            for chave, valor in campos.items():
+                setattr(config, chave, valor)
+            await db.commit()
+
+    @pytest.fixture
+    def execucoes(self, monkeypatch):
+        chamadas = []
+
+        async def falso(sessionmaker=None):
+            chamadas.append(sessionmaker)
+            return {}
+
+        monkeypatch.setattr(agendador, "executar_sync", falso)
+        return chamadas
+
+    async def test_calcula_proxima_sem_executar(self, client, execucoes):
+        agora = datetime(2026, 1, 10, 9, 0, tzinfo=UTC)
+        assert not await agendador.executar_se_devido(async_session_test, agora)
+        async with async_session_test() as db:
+            proxima = (await db.get(ConfigSync, 1)).proxima_execucao
+        assert agendador._utc(proxima) == datetime(2026, 1, 10, 10, 0, tzinfo=UTC)
+        assert execucoes == []
+
+    async def test_executa_quando_vence(self, client, execucoes):
+        agora = datetime(2026, 1, 10, 10, 0, 30, tzinfo=UTC)
+        await self._config(proxima_execucao=datetime(2026, 1, 10, 10, 0, tzinfo=UTC))
+        assert not await agendador.executar_se_devido(async_session_test, agora - timedelta(minutes=5))
+        assert await agendador.executar_se_devido(async_session_test, agora)
+        assert len(execucoes) == 1 and agendador.em_andamento() is None
+
+    async def test_nao_executa_inativa_ou_em_andamento(self, client, execucoes, monkeypatch):
+        vencida = datetime(2026, 1, 10, 10, 0, tzinfo=UTC)
+        await self._config(proxima_execucao=vencida)
+        monkeypatch.setattr(agendador, "_rodando", "categorizacao")
+        assert not await agendador.executar_se_devido(async_session_test, vencida + timedelta(hours=1))
+        monkeypatch.setattr(agendador, "_rodando", None)
+        await self._config(ativo=False)
+        assert not await agendador.executar_se_devido(async_session_test, vencida + timedelta(hours=1))
+        async with async_session_test() as db:
+            assert (await db.get(ConfigSync, 1)).proxima_execucao is None
+        assert execucoes == []
+
+
+class TestRotasSincronizacao:
+    async def test_pagina_contas_carrega_painel(self, client, pluggy_off):
+        assert 'hx-get="/sincronizacao/painel"' in (await client.get("/contas/")).text
+        response = await client.get("/sincronizacao/painel")
+        assert response.status_code == 200
+        assert "Sincronização automática" in response.text
+        assert 'value="07:00"' in response.text
+        assert "Pluggy não configurada" in response.text
+
+    async def test_salvar_config(self, client):
+        response = await client.post("/sincronizacao/config", data={
+            "ativo": "on", "modo": "horarios", "horarios": "19:00, 7:00", "intervalo_horas": "24"})
+        assert response.status_code == 200
+        assert "Configuração salva" in response.text and 'value="07:00, 19:00"' in response.text
+        async with async_session_test() as db:
+            config = await db.get(ConfigSync, 1)
+            assert config.horarios == "07:00, 19:00" and config.proxima_execucao is not None
+
+        response = await client.post("/sincronizacao/config", data={
+            "modo": "intervalo", "horarios": "07:00", "intervalo_horas": "6"})
+        assert "desativada" in response.text
+        async with async_session_test() as db:
+            config = await db.get(ConfigSync, 1)
+            assert (config.ativo, config.modo.value, config.intervalo_horas, config.proxima_execucao) == (False, "intervalo", 6, None)
+
+    @pytest.mark.parametrize("dados, mensagem", [
+        ({"modo": "horarios", "horarios": "25:00", "intervalo_horas": "24"}, "Horário inválido"),
+        ({"modo": "intervalo", "horarios": "07:00", "intervalo_horas": "0"}, "Intervalo deve ser entre 1 e 168"),
+        ({"modo": "semanal", "horarios": "07:00", "intervalo_horas": "24"}, "Modo inválido"),
+    ])
+    async def test_config_invalida(self, client, dados, mensagem):
+        response = await client.post("/sincronizacao/config", data={"ativo": "on", **dados})
+        assert response.status_code == 200 and mensagem in response.text
+        async with async_session_test() as db:
+            config = await db.get(ConfigSync, 1)
+            assert (config.modo.value, config.horarios, config.intervalo_horas) == ("horarios", "07:00", 24)
+
+    async def test_executar(self, client, monkeypatch, pluggy_on):
+        chamadas = []
+
+        async def falso(sessionmaker=None):
+            chamadas.append(1)
+            return {}
+
+        monkeypatch.setattr(agendador, "executar_sync", falso)
+        response = await client.post("/sincronizacao/executar")
+        assert "Sincronização iniciada" in response.text
+        assert 'hx-trigger="every 5s"' in response.text
+        await asyncio.gather(*agendador._tarefas)
+        assert chamadas == [1] and agendador.em_andamento() is None
+        final = await client.get("/sincronizacao/painel?acompanhando=1")
+        assert final.headers["HX-Trigger"] == "contasAtualizadas"
+
+    async def test_executar_bloqueado(self, client, monkeypatch, pluggy_on):
+        monkeypatch.setattr(agendador, "_rodando", "categorizacao")
+        response = await client.post("/sincronizacao/executar")
+        assert "Já existe uma sincronização" in response.text
+
+    async def test_executar_sem_pluggy(self, client, pluggy_off):
+        assert "Pluggy não configurada no servidor" in (await client.post("/sincronizacao/executar")).text
+
+    async def test_categorizar_sem_ia(self, client):
+        assert "IA desabilitada" in (await client.post("/sincronizacao/categorizar")).text
+
+    async def test_categorizar(self, client, monkeypatch, ollama_on):
+        async def falso(sessionmaker=None):
+            return {}
+
+        monkeypatch.setattr(agendador, "categorizar_pendentes", falso)
+        response = await client.post("/sincronizacao/categorizar")
+        assert "Categorização iniciada" in response.text
+        await asyncio.gather(*agendador._tarefas)
+
+
+class TestBadgeIA:
+    async def test_badge_e_edicao_manual_limpa_confianca(self, client):
+        async with async_session_test() as db:
+            conta = Conta(nome="Banco", saldo_inicial=0)
+            a = Categoria(nome="Mercado", tipo=TipoCategoria.DESPESA, natureza=NaturezaCategoria.VARIAVEL)
+            b = Categoria(nome="Lazer", tipo=TipoCategoria.DESPESA, natureza=NaturezaCategoria.VARIAVEL)
+            db.add_all([conta, a, b])
+            await db.flush()
+            t = Transacao(conta_id=conta.id, categoria_id=a.id, categoria_confianca=Decimal("0.870"),
+                          descricao="PAG MERCADO", valor_previsto=-50, data_vencimento=date.today(),
+                          status=StatusTransacao.EXECUTADA)
+            db.add(t)
+            await db.commit()
+            ids = (t.id, a.id, b.id)
+
+        assert "🤖 87%" in (await client.get("/transacoes/lista")).text
+        await client.put(f"/transacoes/{ids[0]}", data={"categoria_id": str(ids[1])})
+        async with async_session_test() as db:
+            assert (await db.get(Transacao, ids[0])).categoria_confianca == Decimal("0.870")
+        await client.put(f"/transacoes/{ids[0]}", data={"categoria_id": str(ids[2])})
+        async with async_session_test() as db:
+            t = await db.get(Transacao, ids[0])
+            assert (t.categoria_id, t.categoria_confianca) == (ids[2], None)

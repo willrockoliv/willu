@@ -38,6 +38,7 @@ def _ollama_desligado(monkeypatch):
     from app.config import get_settings
 
     monkeypatch.setattr(get_settings(), "OLLAMA_ENABLED", False)
+    monkeypatch.setattr(get_settings(), "SYNC_SCHEDULER_ENABLED", False)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -77,7 +78,7 @@ async def client():
     async with engine_test.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    from app.routers import dashboard, contas, categorias, transacoes, importacao, chat, pluggy
+    from app.routers import dashboard, contas, categorias, transacoes, importacao, chat, pluggy, sincronizacao
 
     @asynccontextmanager
     async def noop_lifespan(app: FastAPI):
@@ -91,6 +92,7 @@ async def client():
     test_app.include_router(importacao.router)
     test_app.include_router(chat.router)
     test_app.include_router(pluggy.router)
+    test_app.include_router(sincronizacao.router)
 
     test_app.dependency_overrides[get_db] = override_get_db
 

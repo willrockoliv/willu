@@ -25,7 +25,7 @@
                     <br><span class="text-xs text-gray-400 dark:text-gray-500 break-all">{{ t.descricao_banco }}</span>
                     {% endif %}
                     <div class="md:hidden mt-1 flex flex-wrap items-center gap-1 text-xs">
-                        {% if t.categoria %}<span class="text-gray-500 dark:text-gray-400">{{ t.categoria.nome }}</span>{% endif %}
+                        {% if t.categoria %}<span class="text-gray-500 dark:text-gray-400">{{ t.categoria.nome }}{% if t.categoria_confianca is not none %} 🤖{% endif %}</span>{% endif %}
                         <span>{% if t.status.value == 'Executada' %}✅{% else %}📋{% endif %}</span>
                     </div>
                 </td>
@@ -37,6 +37,9 @@
                             {% else %}bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300{% endif %}">
                             {{ t.categoria.nome }}
                         </span>
+                        {% if t.categoria_confianca is not none %}
+                        <span class="text-xs text-gray-400 dark:text-gray-500" title="Categorizada pela IA com {{ '%.0f' | format(t.categoria_confianca * 100) }}% de confiança">🤖 {{ '%.0f' | format(t.categoria_confianca * 100) }}%</span>
+                        {% endif %}
                     {% else %}
                         <span class="text-gray-400 dark:text-gray-500">—</span>
                     {% endif %}

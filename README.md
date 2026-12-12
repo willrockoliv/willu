@@ -11,7 +11,7 @@ Aplicação web de finanças pessoais com foco em **projeção de saldo futuro**
 - 📂 **Importação de Extratos** — Suporte para arquivos `.ofx` e `.csv` com detecção de duplicatas
 - 🧠 **Conciliação Inteligente** — Motor de matching: Dicionário → Fuzzy → Palavras-chave
 - 🔄 **Aprendizado Contínuo** — Cada confirmação alimenta o dicionário para automatizar futuras importações
-- 🤖 **Classificação por IA local (Ollama)** — Linhas sem match recebem sugestão de categoria de um LLM pequeno (`qwen2.5:1.5b-instruct`), sempre revisável
+- 🤖 **Classificação por IA local (Ollama)** — Linhas sem match recebem sugestão de categoria do modelo de decisão `d1-omni:600m`, sempre revisável
 - 💬 **Chat financeiro** — Página `/chat` para conversar com o modelo local sobre suas finanças
 - 🌙 **Dark Mode** — Toggle com persistência em `localStorage` e detecção automática da preferência do sistema
 - 🏷️ **Classificação por Natureza** — Fixa, Recorrente, Variável e Esporádica (com comportamento diferente na projeção)
@@ -132,7 +132,9 @@ Configure `PLUGGY_CLIENT_ID` e `PLUGGY_CLIENT_SECRET` com suas credenciais reais
 
 A página **Contas** tem o botão **Conectar banco**, que abre o Pluggy Connect e inclui instituições sandbox. Após a conexão, contas bancárias em reais são importadas com o saldo recebido como saldo inicial. Contas já importadas não são duplicadas nem atualizadas; cartões e moedas estrangeiras não são importados.
 
-Em uma conta demo Pluggy sem lançamentos existentes, **Importar transações demo** importa uma única vez as transações liquidadas em reais disponíveis e recalcula o saldo inicial para preservar o saldo bancário. Transações pendentes e futuras não são importadas. Datas usam UTC; se a data local do servidor for diferente da data UTC, a importação aguarda até que coincidam. O histórico disponibilizado pode ser incompleto, e saldos anteriores à primeira transação importada não são garantidos. Uma conexão em sincronização pode exigir nova tentativa. Contas reais, conciliação, reimportação e sincronização automática de transações ainda não são suportadas.
+Em uma conta demo Pluggy sem lançamentos existentes, **Importar transações demo** importa uma única vez as transações liquidadas em reais disponíveis e recalcula o saldo inicial para preservar o saldo bancário. Transações pendentes e futuras não são importadas. Datas usam UTC; se a data local do servidor for diferente da data UTC, a importação aguarda até que coincidam. O histórico disponibilizado pode ser incompleto, e saldos anteriores à primeira transação importada não são garantidos. Uma conexão em sincronização pode exigir nova tentativa. Contas reais ainda não são suportadas.
+
+**Sincronização automática**: após a importação inicial, a seção *Sincronização automática* da página **Contas** lê periodicamente as novas transações liquidadas (padrão: 1x/dia às 07:00 BRT; configurável por horários diários ou intervalo em horas, com botão *Sincronizar agora*). Cada transação nova é conciliada com uma Projetada da mesma conta (data ±3 dias, valor ±5%, mantendo a categoria dela) ou criada como Executada e categorizada pela IA; o saldo inicial é recalculado para bater com o saldo do banco. A Pluggy atualiza os dados do banco cerca de 1x por dia. O agendador roda dentro do processo web (`SYNC_SCHEDULER_ENABLED`); use um único worker do Uvicorn.
 
 Para bancos existentes, execute `alembic upgrade head` antes de iniciar a versão atualizada (o `entrypoint.sh` faz isso no Docker).
 
@@ -142,15 +144,16 @@ O aplicativo não possui autenticação própria: proteja o acesso à aplicaçã
 
 ## 🤖 IA local (Ollama)
 
-Opcional e desligada por padrão. O serviço `ollama` do `docker-compose.yml` roda 1 modelo por vez (limite de 3 GB de RAM).
+Opcional e desligada por padrão. O serviço `ollama` do `docker-compose.yml` mantém até 2 modelos carregados (limite de 3 GB de RAM): `qwen2.5:1.5b-instruct` para o chat e `d1-omni:600m` (modelo de decisão, endpoint `/v1/systemone`, requer Ollama ≥ 0.35) para categorizar transações.
 
 ```bash
 # no .env: OLLAMA_ENABLED=true
 docker compose up -d
 ```
 
-O próprio serviço `ollama` baixa o modelo (`OLLAMA_MODEL`) na subida; o download fica salvo no volume `ollama` (só baixa de novo se o modelo mudar).
+O próprio serviço `ollama` baixa os modelos (`OLLAMA_MODEL` e `OLLAMA_CLASSIF_MODEL`) na subida; o download fica salvo no volume `ollama` (só baixa de novo se o modelo mudar).
 
+- **Categorização**: o d1-omni escolhe entre as categorias do tipo da transação (despesa/receita) ou "nenhuma"; abaixo de `OLLAMA_CLASSIF_MIN_CONF` (0.6) a transação fica sem categoria. Categorias aplicadas automaticamente exibem `🤖 NN%` na lista de transações. O botão *Categorizar pendentes* (página Contas) processa transações antigas sem categoria.
 - **Importação**: só linhas sem match (`❓ Nova`) são enviadas ao modelo; o resultado aparece como `🤖 IA` e precisa ser confirmado. Se o Ollama falhar/estourar o timeout, a importação segue normalmente sem categoria.
 - **Chat** (`/chat`): o app calcula um resumo (saldos, resumo mensal, categorias, projeções) e o envia como contexto; o modelo não faz as contas. Respostas em CPU levam alguns segundos.
 
@@ -170,7 +173,8 @@ pytest tests/ -v
 | `test_importacao.py` | 21 | Parser CSV/OFX — encoding, delimitadores, formatos de data, detecção |
 | `test_conciliacao.py` | 19 | Motor conciliação — dicionário, fuzzy, palavras-chave, prioridades |
 | `test_models.py` | 17 | Models — `valor_efetivo`, `repr`, enums (incluindo Esporádica) |
-| `test_ollama.py` | 18 | Classificador LLM e chat (Ollama mockado) |
+| `test_ollama.py` | 33 | Classificador d1-omni (`/v1/systemone`) e chat (Ollama mockado) |
+| `test_sincronizacao.py` | 32 | Agendador (horários BRT/intervalo), sync Pluggy incremental, categorização por IA, rotas do painel |
 
 > Testes unitários usam funções `_sync` (sem banco). Testes de integração usam SQLite in-memory via fixtures do `conftest.py`.
 

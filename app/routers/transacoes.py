@@ -213,7 +213,10 @@ async def atualizar_transacao(
     if form.get("data_vencimento"):
         transacao.data_vencimento = date.fromisoformat(form["data_vencimento"])
     if form.get("categoria_id"):
-        transacao.categoria_id = int(form["categoria_id"])
+        nova_categoria = int(form["categoria_id"])
+        if nova_categoria != transacao.categoria_id:
+            transacao.categoria_id = nova_categoria
+            transacao.categoria_confianca = None  # escolhida pelo usuário, não pela IA
     if form.get("status"):
         transacao.status = form["status"]
     if form.get("data_pagamento"):

@@ -23,6 +23,9 @@
         {% if conta.pluggy_account_id %}
             {% if conta.pluggy_importacao_data %}
             <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">Histórico demo importado desde {{ conta.pluggy_historico_inicio.strftime('%d/%m/%Y') }}.</p>
+            {% if conta.pluggy_ultima_sync %}
+            <p class="text-xs text-gray-500 dark:text-gray-400">Última sincronização: {{ conta.pluggy_ultima_sync | data_brt }}.</p>
+            {% endif %}
             {% else %}
             <button type="button" data-pluggy-transactions="{{ request.scope.root_path }}/api/pluggy/contas/{{ conta.id }}/importar-transacoes"
                 class="mt-3 text-sm font-medium text-primary-700 dark:text-primary-300 hover:underline disabled:opacity-50">
