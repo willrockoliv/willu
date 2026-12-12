@@ -18,6 +18,12 @@ class Settings(BaseSettings):
     OLLAMA_TIMEOUT: float = 30.0
     OLLAMA_KEEP_ALIVE: str = "10m"
     OLLAMA_CHAT_NUM_PREDICT: int = 400
+    # Modelo de decisão (endpoint /v1/systemone) usado para categorizar transações
+    OLLAMA_CLASSIF_MODEL: str = "d1-omni:600m"
+    OLLAMA_CLASSIF_MIN_CONF: float = 0.6
+
+    # Sincronização periódica com a Pluggy (desligar em testes / múltiplos workers)
+    SYNC_SCHEDULER_ENABLED: bool = True
 
     # .env também contém variáveis do docker-compose (DB_USER etc.)
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
