@@ -12,7 +12,7 @@ from app.models.transacao import Transacao
 from app.services.contas import listar_contas
 from app.services.importacao import importar_ofx, importar_csv, detectar_formato
 from app.services.conciliacao import conciliar_linha, confirmar_conciliacao
-from app.services.classificador_llm import ClassificadorLLM
+from app.services.classificador_llm import criar_classificador
 from app.schemas.conciliacao import LinhaExtrato, ConfirmacaoConciliacao
 
 router = APIRouter(prefix="/importacao", tags=["Importação"])
@@ -72,9 +72,7 @@ async def upload_extrato(
     # Fallback LLM (Ollama) apenas para linhas sem match e não duplicadas
     pendentes = [s for s in sugestoes if s.origem == "nova" and not s.duplicada]
     if pendentes:
-        classificador = ClassificadorLLM(
-            [{"id": c.id, "nome": c.nome, "tipo": c.tipo.value} for c in categorias]
-        )
+        classificador = await criar_classificador(db)
         for sugestao in pendentes:
             await classificador.aplicar(sugestao)
 

@@ -158,7 +158,7 @@ docker compose up -d
 
 O próprio serviço `ollama` baixa os modelos (`OLLAMA_MODEL` e `OLLAMA_CLASSIF_MODEL`) na subida; o download fica salvo no volume `ollama` (só baixa de novo se o modelo mudar).
 
-- **Categorização**: o d1-omni escolhe entre as categorias do tipo da transação (despesa/receita) ou "nenhuma"; abaixo de `OLLAMA_CLASSIF_MIN_CONF` (0.6) a transação fica sem categoria. Categorias aplicadas automaticamente exibem `🤖 NN%` na lista de transações. O botão *Categorizar pendentes* (página Contas) processa transações antigas sem categoria.
+- **Categorização**: antes de chamar a IA, o app consulta o **histórico manual** — se você já categorizou o mesmo estabelecimento sempre da mesma forma, reaproveita (`🤖 100%`, sem IA). Caso contrário, o d1-omni escolhe entre as categorias do tipo (nomes repetidos com naturezas diferentes viram **uma única opção**) ou "nenhuma", recebendo pistas do estabelecimento (`Ifd*` = iFood, Uber, QuintoAndar, IOF…), meio (corrente/cartão), parcelamento, categoria da Pluggy e até 5 exemplos parecidos que você categorizou. A natureza é resolvida depois: compra parcelada (`x/y`) → variante Recorrente; senão pelo histórico ou por uma pergunta extra ao modelo. Abaixo de `OLLAMA_CLASSIF_MIN_CONF` (0.6) a transação fica sem categoria. Categorias aplicadas automaticamente exibem `🤖 NN%`. Na página Contas, *Categorizar pendentes* processa transações sem categoria e *♻️ Reclassificar IA* refaz as categorias aplicadas pela IA (as manuais nunca mudam).
 - **Importação**: só linhas sem match (`❓ Nova`) são enviadas ao modelo; o resultado aparece como `🤖 IA` e precisa ser confirmado. Se o Ollama falhar/estourar o timeout, a importação segue normalmente sem categoria.
 - **Chat** (`/chat`): o app calcula um resumo (saldos, resumo mensal, categorias, projeções) e o envia como contexto; o modelo não faz as contas. Respostas em CPU levam alguns segundos.
 
@@ -168,7 +168,7 @@ O próprio serviço `ollama` baixa os modelos (`OLLAMA_MODEL` e `OLLAMA_CLASSIF_
 pytest tests/ -v
 ```
 
-**314 testes passando:**
+**332 testes passando:**
 
 | Arquivo | Testes | Escopo |
 |---------|--------|--------|
@@ -178,8 +178,8 @@ pytest tests/ -v
 | `test_importacao.py` | 21 | Parser CSV/OFX — encoding, delimitadores, formatos de data, detecção |
 | `test_conciliacao.py` | 18 | Motor conciliação — dicionário, fuzzy, palavras-chave, prioridades |
 | `test_models.py` | 18 | Models — `valor_efetivo`, `repr`, enums (incluindo Esporádica) |
-| `test_ollama.py` | 34 | Classificador d1-omni (`/v1/systemone`) e chat (Ollama mockado) |
-| `test_sincronizacao.py` | 42 | Agendador, sync Pluggy incremental (corrente e cartão, descoberta de contas novas), categorização por IA (com progresso e cancelamento), rotas do painel |
+| `test_ollama.py` | 49 | Classificador d1-omni (`/v1/systemone`), memória manual, pistas, natureza e chat (Ollama mockado) |
+| `test_sincronizacao.py` | 45 | Agendador, sync Pluggy incremental (corrente e cartão, descoberta de contas novas), categorização por IA (com progresso, cancelamento e reclassificação), rotas do painel |
 | `test_fatura.py` | 16 | Ciclos de fatura, projeção de faturas no vencimento (pagamentos e projetadas), resumo do cartão |
 | `test_transferencias.py` | 6 | Detecção e pareamento de pagamentos de fatura |
 | `test_dashboard.py` | 11 | Seleção de contas, saldo livre, ranking de categorias, lista paginada, partials multi-conta |

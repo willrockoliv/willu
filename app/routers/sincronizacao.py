@@ -96,6 +96,17 @@ async def categorizar(request: Request, db: AsyncSession = Depends(get_db)):
     return await _painel(request, db, mensagem="Categorização iniciada.")
 
 
+@router.post("/reclassificar", response_class=HTMLResponse)
+async def reclassificar(request: Request, db: AsyncSession = Depends(get_db)):
+    if not ollama.habilitado():
+        return await _painel(request, db, erro="IA desabilitada (defina OLLAMA_ENABLED=true).")
+    if agendador.iniciar_em_background("reclassificacao") is None:
+        return await _painel(request, db, erro="Já existe uma sincronização ou categorização em andamento.")
+    return await _painel(
+        request, db, mensagem="Reclassificação iniciada: refazendo as categorias da IA com base nas suas manuais."
+    )
+
+
 @router.post("/categorizar/cancelar", response_class=HTMLResponse)
 async def cancelar_categorizacao(request: Request, db: AsyncSession = Depends(get_db)):
     if not agendador.solicitar_cancelamento_categorizacao():

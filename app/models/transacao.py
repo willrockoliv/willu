@@ -18,6 +18,8 @@ class Transacao(Base):
     categoria_id: Mapped[int] = mapped_column(ForeignKey("categorias.id"), nullable=True)
     # Preenchido quando a categoria foi sugerida pela IA (probabilidade 0–1); None = manual
     categoria_confianca: Mapped[float | None] = mapped_column(Numeric(4, 3), nullable=True)
+    # Categoria informada pelo banco (Pluggy), usada como dica na categorização por IA
+    categoria_banco: Mapped[str | None] = mapped_column(String(100), nullable=True)
     valor_previsto: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
     valor_realizado: Mapped[float | None] = mapped_column(Numeric(12, 2), nullable=True)
     data_vencimento: Mapped[date] = mapped_column(Date, nullable=False)

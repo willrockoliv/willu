@@ -313,3 +313,165 @@ class TestContextoCartao:
         assert "Nubank › Cartão de crédito: R$ 350,00" in ctx
         assert "despesas R$ 350,00" in ctx
         assert "Pagamento fatura" not in ctx
+
+
+# ── Dicas, memória manual, grupos por nome e natureza ──
+
+from app.services.categorizacao_dicas import (  # noqa: E402
+    chave_estabelecimento_sync,
+    estabelecimento_sync,
+    extrair_parcela_sync,
+    montar_memoria_sync,
+    pistas_sync,
+    resolver_natureza_sync,
+)
+
+MORADIA = [
+    {"id": 10, "nome": "Moradia", "tipo": "Despesa", "natureza": "Fixa"},
+    {"id": 11, "nome": "Moradia", "tipo": "Despesa", "natureza": "Recorrente"},
+    {"id": 12, "nome": "Moradia ", "tipo": "Despesa", "natureza": "Esporádica"},
+]
+CATS_NAT = MORADIA + [
+    {"id": 20, "nome": "Alimentação", "tipo": "Despesa", "natureza": "Variável"},
+    {"id": 21, "nome": "Saúde", "tipo": "Despesa", "natureza": "Variável"},
+    {"id": 30, "nome": "Salário", "tipo": "Receita", "natureza": "Fixa"},
+    {"id": 31, "nome": "Empréstimos", "tipo": "Receita", "natureza": "Esporádica"},
+]
+
+
+class TestDicas:
+    @pytest.mark.parametrize("desc, esperado", [
+        ("Cobasi 2/3", (2, 3)), ("VEROS HOSPITAL VETERIN 8/10", (8, 10)),
+        ("Ifd*Tmj Alimentos", None), ("Algo 1/1", None), ("Algo 3/2", None),
+    ])
+    def test_parcela(self, desc, esperado):
+        assert extrair_parcela_sync(desc) == esperado
+
+    def test_chave_ignora_espacos_parcela_e_ids(self):
+        assert chave_estabelecimento_sync("Dl *Uberrides") == chave_estabelecimento_sync("Dl*Uberrides") == "dl*uberrides"
+        assert chave_estabelecimento_sync("Quintoandar 1/12") == chave_estabelecimento_sync("Quintoandar")
+        assert chave_estabelecimento_sync("Dl*Spotify P4821") == "dl*spotify"
+        assert chave_estabelecimento_sync("Ifd*G2 Smart Food Rest") == "ifd*smart food rest"
+
+    def test_intermediador_e_pistas(self):
+        assert estabelecimento_sync("Ifd*Tmj Alimentos 2/3") == ("ifd", "Tmj Alimentos")
+        assert estabelecimento_sync("Uber Uber *Trip Help.U") is None
+        pistas = pistas_sync("Ifd*Drogaria Sao Paulo")
+        assert "iFood" in pistas[0] and "farmácia" in pistas[1]
+        assert "aluguel" in pistas_sync("Quintoandar")[0]
+        assert pistas_sync("IOF de volta de Hubspot Inc.") == ["tarifa, IOF ou juros bancários"]
+        assert "Uber" in pistas_sync("Transferência enviada pelo Pix|UBER DO BRASIL")[1]
+
+    def test_natureza(self):
+        assert resolver_natureza_sync(MORADIA, parcelada=True)["id"] == 11
+        assert resolver_natureza_sync(MORADIA, parcelada=False) is None  # Fixa x Esporádica: ambíguo
+        assert resolver_natureza_sync(MORADIA, parcelada=False, naturezas_historico=["Fixa"])["id"] == 10
+        assert resolver_natureza_sync(MORADIA[:2], parcelada=False)["id"] == 10
+
+    def test_memoria_unanime_e_semelhantes(self):
+        memoria = montar_memoria_sync([
+            ("Quintoandar", 10, False), ("Quintoandar 1/12", 11, True),
+            ("Transferência Recebida|Fulano", 30, False), ("Transferência Recebida|Fulano", 31, False),
+            ("Ifd*Drogaria Sao Paulo", 21, False), ("Ifd*Tribo Gourmet", 20, False),
+        ], CATS_NAT)
+        assert {e.categoria["id"] for e in memoria.grupo_unanime("QUINTOANDAR 3/12", "Despesa")} == {10, 11}
+        assert memoria.grupo_unanime("Transferência Recebida|Fulano", "Receita") == []  # conflito
+        assert memoria.grupo_unanime("Quintoandar", "Receita") == []
+        # Nada parecido por texto: usa exemplos do mesmo intermediador, um por categoria
+        assert {e.categoria["nome"] for e in memoria.semelhantes("Ifd*Notte", "Despesa")} == {"Saúde", "Alimentação"}
+
+
+class TestClassificadorGruposEMemoria:
+    async def test_nomes_repetidos_viram_uma_opcao_e_parcela_define_recorrente(self, ollama_on):
+        chamadas = []
+        c = ClassificadorLLM(CATS_NAT, transport=_transport("c10", 0.8, chamadas=chamadas))
+        r = await c.classificar("Quintoandar 2/12", -500)
+        assert (r.categoria["id"], r.confianca, r.origem) == (11, 0.8, "ia")
+        criterios = chamadas[0]["questions"]["bloco_0"]["criteria"]
+        assert list(criterios.values()).count("Moradia") == 1 and "c11" not in criterios
+        estado = chamadas[0]["state"]
+        assert estado["parcelamento"] == "parcela 2 de 12" and "aluguel" in estado["pistas"]
+        assert len(chamadas) == 1
+
+    async def test_natureza_ambigua_pergunta_a_ia_sem_recorrente(self, ollama_on):
+        chamadas = []
+
+        def decisor(perguntas):
+            if "natureza" in perguntas:
+                return {"natureza": _resposta("c12", 0.7)}
+            return {n: _resposta("c10", 0.9) for n in perguntas}
+
+        c = ClassificadorLLM(CATS_NAT, transport=_transport(chamadas=chamadas, decisor=decisor))
+        r = await c.classificar("Conserto portao", -300)
+        assert (r.categoria["id"], r.confianca) == (12, 0.9)
+        assert set(chamadas[1]["questions"]["natureza"]["criteria"]) == {"c10", "c12"}
+
+    async def test_memoria_manual_dispensa_ia(self, ollama_on):
+        chamadas = []
+        memoria = montar_memoria_sync([("Quintoandar", 10, False)], CATS_NAT)
+        c = ClassificadorLLM(CATS_NAT, transport=_transport(chamadas=chamadas), memoria=memoria)
+        r = await c.classificar("QUINTOANDAR", -6000)
+        assert (r.categoria["id"], r.confianca, r.origem) == (10, 1.0, "historico")
+        assert (await c.classificar("Quintoandar 1/12", -500)).categoria["id"] == 11
+        assert chamadas == []
+
+    async def test_conflito_na_memoria_vai_para_ia_com_exemplos(self, ollama_on):
+        chamadas = []
+        memoria = montar_memoria_sync(
+            [("Transferência Recebida|Fulano", 30, False), ("Transferência Recebida|Fulano", 31, False)], CATS_NAT)
+        c = ClassificadorLLM(CATS_NAT, transport=_transport("c30", 0.9, chamadas=chamadas), memoria=memoria)
+        assert (await c.classificar("Transferência Recebida|Fulano", 100)).categoria["id"] == 30
+        exemplos = chamadas[0]["state"]["exemplos_do_usuario"]
+        assert "→ Salário" in exemplos and "→ Empréstimos" in exemplos
+
+
+class TestCategorizarComMemoriaEReclassificacao:
+    async def _dados(self, db):
+        from app.models.categoria import Categoria, NaturezaCategoria, TipoCategoria
+        from app.models.conta import Conta, GrupoConta, TipoConta
+        from app.models.transacao import StatusTransacao, Transacao
+
+        grupo = GrupoConta(nome="Nubank")
+        db.add(grupo)
+        await db.flush()
+        cartao = Conta(nome="Cartão", saldo_inicial=0, grupo_id=grupo.id, tipo=TipoConta.CARTAO)
+        pets = Categoria(nome="Pets", tipo=TipoCategoria.DESPESA, natureza=NaturezaCategoria.VARIAVEL)
+        pets_rec = Categoria(nome="Pets", tipo=TipoCategoria.DESPESA, natureza=NaturezaCategoria.RECORRENTE)
+        lazer = Categoria(nome="Lazer", tipo=TipoCategoria.DESPESA, natureza=NaturezaCategoria.ESPORADICA)
+        db.add_all([cartao, pets, pets_rec, lazer])
+        await db.flush()
+
+        def t(desc, **kw):
+            return Transacao(conta_id=cartao.id, descricao=desc, valor_previsto=-50,
+                             data_vencimento=date(2026, 1, 10), status=StatusTransacao.EXECUTADA, **kw)
+
+        manual = t("Cobasi", categoria_id=pets.id)
+        ia_errada = t("Cobasi 2/3", categoria_id=lazer.id, categoria_confianca=0.45)
+        ia_sem_base = t("Loja X", categoria_id=lazer.id, categoria_confianca=0.61)
+        pendente = t("Cinema Y", categoria_banco="Entertainment")
+        db.add_all([manual, ia_errada, ia_sem_base, pendente])
+        await db.flush()
+        return {"pets": pets.id, "pets_rec": pets_rec.id, "lazer": lazer.id}, manual, ia_errada, ia_sem_base, pendente
+
+    async def test_reclassifica_so_o_que_a_ia_fez_usando_manuais(self, db_session, ollama_on):
+        ids, manual, ia_errada, ia_sem_base, pendente = await self._dados(db_session)
+        chamadas = []
+        itens = [(t, None) for t in (manual, ia_errada, ia_sem_base, pendente)]
+        resumo = await categorizar_transacoes(
+            db_session, itens, transport=_transport("nenhuma", chamadas=chamadas), sobrescrever_ia=True)
+
+        assert (manual.categoria_id, manual.categoria_confianca) == (ids["pets"], None)
+        # Memória manual "Cobasi" + parcela 2/3 → Pets Recorrente, sem IA
+        assert (ia_errada.categoria_id, float(ia_errada.categoria_confianca)) == (ids["pets_rec"], 1.0)
+        # IA não decidiu → categoria antiga da IA é removida
+        assert (ia_sem_base.categoria_id, ia_sem_base.categoria_confianca) == (None, None)
+        assert resumo["categorizadas"] == 1 and resumo["sem_categoria"] == 2
+        estados = {c["state"]["descricao"]: c["state"] for c in chamadas}
+        assert set(estados) == {"Loja X", "Cinema Y"}
+        assert estados["Cinema Y"]["categoria_do_banco"] == "Entertainment"
+        assert estados["Cinema Y"]["meio"] == "cartão de crédito"
+
+    async def test_sem_sobrescrever_mantem_categorias_da_ia(self, db_session, ollama_on):
+        ids, _, ia_errada, _, _ = await self._dados(db_session)
+        await categorizar_transacoes(db_session, [(ia_errada, None)], transport=_transport("nenhuma"))
+        assert ia_errada.categoria_id == ids["lazer"]

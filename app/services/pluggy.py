@@ -391,7 +391,9 @@ async def _listar_transacoes(
     return transacoes, categorias, pendentes, futuras
 
 
-def _nova_transacao(conta: Conta, transaction_id: str, lanc: LancamentoPluggy, referencia: date) -> Transacao:
+def _nova_transacao(
+    conta: Conta, transaction_id: str, lanc: LancamentoPluggy, referencia: date, categoria_banco: str | None = None
+) -> Transacao:
     """Transação a partir de um lançamento Pluggy: futura = Projetada; cartão marca pagamento de fatura."""
     executada = lanc.data <= referencia
     return Transacao(
@@ -399,7 +401,7 @@ def _nova_transacao(conta: Conta, transaction_id: str, lanc: LancamentoPluggy, r
         valor_previsto=lanc.valor, valor_realizado=lanc.valor if executada else None,
         data_vencimento=lanc.data, data_pagamento=lanc.data if executada else None,
         status=StatusTransacao.EXECUTADA if executada else StatusTransacao.PROJETADA,
-        pluggy_transaction_id=transaction_id, pluggy_pendente=lanc.pendente,
+        pluggy_transaction_id=transaction_id, pluggy_pendente=lanc.pendente, categoria_banco=categoria_banco,
         parcela_atual=lanc.parcela_atual, total_parcelas=lanc.total_parcelas,
         transferencia=conta.is_cartao and eh_pagamento_fatura_cartao(
             lanc.descricao, float(lanc.valor), lanc.operation_type
@@ -454,7 +456,7 @@ async def importar_transacoes_demo(conta_id: int, db: AsyncSession) -> dict:
             if not account["updatedAt"]:
                 raise ValueError("Missing account update time")
 
-            transacoes, _, pendentes, futuras = await _listar_transacoes(
+            transacoes, categorias, pendentes, futuras = await _listar_transacoes(
                 get_json, account_id, referencia, cartao=conta.is_cartao
             )
 
@@ -498,7 +500,9 @@ async def importar_transacoes_demo(conta_id: int, db: AsyncSession) -> dict:
     await vincular_item(db, conta, item_id)
     if conta.is_cartao:
         _aplicar_dados_cartao(conta, account)
-    criadas = [_nova_transacao(conta, tid, lanc, referencia) for tid, lanc in transacoes.items()]
+    criadas = [
+        _nova_transacao(conta, tid, lanc, referencia, categorias.get(tid)) for tid, lanc in transacoes.items()
+    ]
     db.add_all(criadas)
     try:
         await db.flush()
@@ -619,6 +623,14 @@ async def sincronizar_conta(
             select(Transacao.pluggy_transaction_id).where(Transacao.pluggy_transaction_id.in_(ids[inicio:inicio + 500]))
         )).scalars().all())
 
+    # Completa a categoria do banco nas já gravadas (importadas antes de ela ser persistida)
+    for transaction_id in sorted(existentes & categorias.keys()):
+        await db.execute(
+            update(Transacao).where(
+                Transacao.pluggy_transaction_id == transaction_id, Transacao.categoria_banco.is_(None)
+            ).values(categoria_banco=categorias[transaction_id])
+        )
+
     novas: list[tuple[Transacao, str | None]] = []
     criadas: list[Transacao] = []
     conciliadas = 0
@@ -643,10 +655,11 @@ async def sincronizar_conta(
                     projetada.descricao_banco = lanc.descricao
                     projetada.pluggy_transaction_id = transaction_id
                     projetada.pluggy_pendente = False
+                    projetada.categoria_banco = categorias.get(transaction_id)
                     conciliadas += 1
                     await db.flush()
                     continue
-            transacao = _nova_transacao(conta, transaction_id, lanc, referencia)
+            transacao = _nova_transacao(conta, transaction_id, lanc, referencia, categorias.get(transaction_id))
             if herdado is not None:
                 transacao.categoria_id, transacao.categoria_confianca, transacao.transferencia = herdado
             db.add(transacao)

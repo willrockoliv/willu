@@ -1,7 +1,21 @@
 # 📋 Willu — Registro de Progresso
 
-> Última atualização: cartão de crédito, contas pai/subcontas e dashboard consolidado
+> Última atualização: precisão da categorização por IA (memória manual, pistas, natureza, reclassificação)
 > Propósito: Servir de contexto para LLMs nas próximas iterações de desenvolvimento.
+
+---
+
+## Atualização: Precisão da categorização por IA
+
+- **Diagnóstico (dados reais exportados)**: várias categorias têm o mesmo nome e só mudam a natureza (Moradia ×4, Compras ×3 — uma com espaço no fim —, Pets ×3, Transporte ×2, Vestuário ×2). O d1-omni via só o nome, então a probabilidade se dividia entre rótulos idênticos (~0.4–0.5) e quase nada passava do corte de 0.6.
+- **Grupos por nome** (`agrupar_categorias_sync`, chave `strip().casefold()`): o modelo escolhe o *nome*; a variante de natureza é decidida depois em `_escolher_variante` → `resolver_natureza_sync` (parcela `x/y` → Recorrente; não parcelada exclui Recorrente; natureza mais comum nos exemplos manuais) → pergunta extra `natureza` ao modelo se ainda ambíguo → `natureza_padrao_sync`.
+- **Memória manual** (`services/categorizacao_dicas.py`, `MemoriaCategorias`): transações com categoria e sem `categoria_confianca` (manuais). Chave do estabelecimento normaliza acentos, parcela, espaços em `*`/`|` e tokens com dígitos (`Dl *Uberrides` = `Dl*Uberrides`). Grupo unânime → aplica sem IA (confiança 1.0, `origem="historico"`, funciona mesmo com Ollama fora). Conflito → vai para a IA com os exemplos. `semelhantes` (thefuzz ≥ 60, top 5; fallback: mesmo intermediador) entra no estado como `exemplos_do_usuario`.
+- **Pistas** (`pistas_sync`): intermediadores (`Ifd*` = iFood, `Dl*`, `Ebn*`, `Pg*`, `Mp*`, …) + tabela ordenada de regex de estabelecimentos (IOF/juros, estorno, PIX, iFood Club, Uber/99, streaming, QuintoAndar, farmácias, pets…). Estado também leva `meio` (corrente/cartão), `parcelamento`, `estabelecimento`, `categoria_do_banco`. `INSTRUCAO` explica abreviações e parcelas.
+- **`transacoes.categoria_banco`** (migração `e3a8c6f4b2d1`): categoria da Pluggy persistida no import/sync (e backfill na janela de sync) para ser usada em categorizações posteriores.
+- **Reclassificar IA**: botão *♻️ Reclassificar IA* (`POST /sincronizacao/reclassificar`) → `categorizar_pendentes(reclassificar=True)` com `sobrescrever_ia`: reprocessa sem categoria + categorizadas pela IA; manuais nunca mudam; se a IA não decide, a categoria antiga da IA é removida. Reusa barra de progresso/cancelar.
+- **Avaliação offline**: pistas cobrem 1140/1165 descrições não-transferência; memória manual leave-one-out 21/23 corretas (2 ambíguas na natureza, 0 erradas); memória resolve 635/1467 transações não-manuais sem IA. Acurácia real do d1-omni não medida (Ollama inacessível no ambiente).
+- **Testes**: 332 passando (+15 `test_ollama`, +3 `test_sincronizacao`).
+- **Débitos**: `categoria_banco` vazio em transações antigas fora da janela de sync; memória com conflito real (ex.: mesma transferência como Salário e Empréstimos) depende da IA; categoria por memória aparece como `🤖 100%`; migração não executada em PostgreSQL; 944 transações com `categoria_confianca` mas sem categoria (categorias excluídas) entram na reclassificação.
 
 ---
 

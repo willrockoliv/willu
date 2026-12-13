@@ -9,9 +9,10 @@ import asyncio
 import json
 import logging
 from datetime import datetime, time, timedelta, timezone
+from functools import partial
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import database
@@ -313,15 +314,25 @@ def progresso_atual() -> dict | None:
     return resumo_progresso_sync(progresso_categorizacao, _agora())
 
 
-async def categorizar_pendentes(sessionmaker=None) -> dict:
-    """Categoriza via IA todas as transações sem categoria (em lotes, persistindo o progresso)."""
+async def categorizar_pendentes(sessionmaker=None, reclassificar: bool = False) -> dict:
+    """
+    Categoriza via IA todas as transações sem categoria (em lotes, persistindo o progresso).
+    `reclassificar`: refaz também as que a IA já categorizou — só as categorizadas manualmente ficam intactas.
+    """
     global ultima_categorizacao, progresso_categorizacao, _cancelar_categorizacao
     sessionmaker = sessionmaker or database.async_session
     resumo = {"categorizadas": 0, "sem_categoria": 0, "ia_indisponivel": False}
-    pendente = (Transacao.categoria_id.is_(None), Transacao.transferencia.is_(False))
+    if reclassificar:
+        resumo["reclassificacao"] = True
+    sem_categoria_manual = (
+        or_(Transacao.categoria_id.is_(None), Transacao.categoria_confianca.is_not(None))
+        if reclassificar else Transacao.categoria_id.is_(None)
+    )
+    pendente = (sem_categoria_manual, Transacao.transferencia.is_(False))
     async with sessionmaker() as db:
         total = (await db.execute(select(func.count(Transacao.id)).where(*pendente))).scalar_one()
-    progresso = {"total": total, "processadas": 0, "categorizadas": 0, "sem_categoria": 0, "iniciado_em": _agora()}
+    progresso = {"total": total, "processadas": 0, "categorizadas": 0, "sem_categoria": 0, "iniciado_em": _agora(),
+                 "reclassificacao": reclassificar}
     progresso_categorizacao = progresso
     _cancelar_categorizacao = False
 
@@ -342,7 +353,7 @@ async def categorizar_pendentes(sessionmaker=None) -> dict:
                 ultimo_id = lote[-1].id
                 parcial = await categorizar_transacoes(
                     db, [(t, None) for t in lote], ao_processar=ao_processar,
-                    deve_parar=lambda: _cancelar_categorizacao,
+                    deve_parar=lambda: _cancelar_categorizacao, sobrescrever_ia=reclassificar,
                 )
                 await db.commit()
             resumo["categorizadas"] += parcial["categorizadas"]
@@ -373,11 +384,17 @@ async def _executar_marcado(tipo: str, funcao, sessionmaker):
 
 
 def iniciar_em_background(tipo: str, sessionmaker=None) -> asyncio.Task | None:
-    """tipo: 'sync' | 'categorizacao'. Retorna None se já houver uma tarefa em andamento."""
+    """
+    tipo: 'sync' | 'categorizacao' | 'reclassificacao' (roda como 'categorizacao', refazendo o que a IA já
+    categorizou). Retorna None se já houver uma tarefa em andamento.
+    """
     global _rodando
     if _rodando:
         return None
-    funcao = executar_sync if tipo == "sync" else categorizar_pendentes
+    if tipo == "reclassificacao":
+        funcao, tipo = partial(categorizar_pendentes, reclassificar=True), "categorizacao"
+    else:
+        funcao = executar_sync if tipo == "sync" else categorizar_pendentes
     _rodando = tipo
     tarefa = asyncio.create_task(_executar_marcado(tipo, funcao, sessionmaker))
     _tarefas.add(tarefa)

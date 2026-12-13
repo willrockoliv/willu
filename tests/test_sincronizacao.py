@@ -166,7 +166,7 @@ class TestSincronizacaoPluggy:
         hoje = date.today()
         requisicoes = []
         _mock_http(monkeypatch, {CONTA_A: [
-            _txn("txn-old", CONTA_A, -100, hoje - timedelta(days=6)),
+            _txn("txn-old", CONTA_A, -100, hoje - timedelta(days=6), categoria="Transfers"),
             _txn("txn-aluguel", CONTA_A, -1000, hoje - timedelta(days=1), descricao="PIX ALUGUEL"),
             _txn("txn-uber", CONTA_A, -25, hoje, categoria="Taxi and ride-hailing", descricao="UBER *TRIP"),
             _txn("txn-pendente", CONTA_A, -10, hoje, status="PENDING"),
@@ -191,6 +191,8 @@ class TestSincronizacaoPluggy:
             assert aluguel.categoria_confianca is None and aluguel.data_pagamento == hoje - timedelta(days=1)
             uber = transacoes["txn-uber"]
             assert (uber.categoria_id, uber.categoria_confianca) == (transporte_id, Decimal("0.900"))
+            # Categoria da Pluggy persistida (nova e já existente na janela) para a categorização posterior
+            assert (uber.categoria_banco, transacoes["txn-old"].categoria_banco) == ("Taxi and ride-hailing", "Transfers")
             conta = await db.get(Conta, conta_id)
             assert conta.saldo_inicial == Decimal("1625.00")  # 500 − (−100 −1000 −25)
             assert conta.pluggy_ultima_sync is not None
@@ -265,6 +267,30 @@ class TestSincronizacaoPluggy:
             assert (aluguel.categoria_id, aluguel.categoria_confianca) == (moradia_id, None)
 
 
+    async def test_reclassificar_refaz_so_as_da_ia(self, client, monkeypatch, ollama_on):
+        conta_id, _, moradia_id, transporte_id = await _cenario()
+        async with async_session_test() as db:
+            db.add_all([
+                Transacao(conta_id=conta_id, descricao="UBER", valor_previsto=-30, categoria_id=moradia_id,
+                          categoria_confianca=0.5, data_vencimento=date.today(), status=StatusTransacao.EXECUTADA),
+                Transacao(conta_id=conta_id, descricao="TAXI", valor_previsto=-30, categoria_banco="Taxi",
+                          data_vencimento=date.today(), status=StatusTransacao.EXECUTADA),
+            ])
+            await db.commit()
+        requisicoes = []
+        _mock_http(monkeypatch, {}, {}, escolha=f"c{transporte_id}", requisicoes=requisicoes)
+
+        resumo = await agendador.categorizar_pendentes(async_session_test, reclassificar=True)
+
+        assert (resumo["categorizadas"], resumo["reclassificacao"]) == (3, True)  # UBER, TAXI e "Antiga"
+        estados = [json.loads(r.content)["state"] for r in requisicoes if r.url.path == "/v1/systemone"]
+        assert next(e for e in estados if e["descricao"] == "TAXI")["categoria_do_banco"] == "Taxi"
+        async with async_session_test() as db:
+            transacoes = {t.descricao: t for t in (await db.execute(select(Transacao))).scalars().all()}
+            assert transacoes["UBER"].categoria_id == transporte_id
+            assert (transacoes["Aluguel"].categoria_id, transacoes["Aluguel"].categoria_confianca) == (moradia_id, None)
+
+
 class TestCancelarCategorizacao:
     async def test_cancelar_para_apos_a_transacao_atual_e_mantem_o_feito(self, client, monkeypatch, ollama_on):
         conta_id, _, _, transporte_id = await _cenario()
@@ -275,11 +301,11 @@ class TestCancelarCategorizacao:
         _mock_http(monkeypatch, {}, {}, escolha=f"c{transporte_id}")
         original = agendador.categorizar_transacoes
 
-        async def cancela_no_primeiro(db, itens, ao_processar, deve_parar):
+        async def cancela_no_primeiro(db, itens, ao_processar, deve_parar, **kwargs):
             def processar(categorizada):
                 ao_processar(categorizada)
                 assert agendador.solicitar_cancelamento_categorizacao()
-            return await original(db, itens, ao_processar=processar, deve_parar=deve_parar)
+            return await original(db, itens, ao_processar=processar, deve_parar=deve_parar, **kwargs)
 
         monkeypatch.setattr(agendador, "categorizar_transacoes", cancela_no_primeiro)
         monkeypatch.setattr(agendador, "_rodando", "categorizacao")
@@ -452,6 +478,24 @@ class TestRotasSincronizacao:
         response = await client.post("/sincronizacao/categorizar")
         assert "Categorização iniciada" in response.text
         await asyncio.gather(*agendador._tarefas)
+
+    async def test_reclassificar(self, client, monkeypatch, ollama_on):
+        chamadas = []
+
+        async def falso(sessionmaker=None, reclassificar=False):
+            chamadas.append((reclassificar, agendador.em_andamento()))
+            return {}
+
+        monkeypatch.setattr(agendador, "categorizar_pendentes", falso)
+        assert "/sincronizacao/reclassificar" in (await client.get("/sincronizacao/painel")).text
+        response = await client.post("/sincronizacao/reclassificar")
+        assert "Reclassificação iniciada" in response.text
+        assert 'hx-trigger="every 2s"' in response.text
+        await asyncio.gather(*agendador._tarefas)
+        assert chamadas == [(True, "categorizacao")]
+
+    async def test_reclassificar_sem_ia(self, client):
+        assert "IA desabilitada" in (await client.post("/sincronizacao/reclassificar")).text
 
 
 class TestBadgeIA:

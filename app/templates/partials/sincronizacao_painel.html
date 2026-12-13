@@ -29,6 +29,15 @@
                 <span class="group-[.htmx-request]:hidden">🤖</span> Categorizar pendentes
                 {% endif %}
             </button>
+            <button type="button" hx-post="{{ request.scope.root_path }}/sincronizacao/reclassificar"
+                hx-target="#sincronizacao-painel" hx-swap="outerHTML" hx-disabled-elt="this"
+                hx-confirm="Refazer a categorização de TODAS as transações que a IA já categorizou (🤖)? As que você categorizou manualmente ficam intactas e servem de base. As que a IA não conseguir decidir ficarão sem categoria."
+                title="Refaz as categorias aplicadas pela IA usando como base só as suas categorizações manuais"
+                {% if rodando or not ia_habilitada %}disabled{% endif %}
+                class="group inline-flex items-center gap-2 px-3 py-2 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50 text-sm font-medium rounded-lg transition-colors">
+                <span class="hidden group-[.htmx-request]:inline-block h-4 w-4 rounded-full border-2 border-current border-t-transparent animate-spin" aria-hidden="true"></span>
+                <span class="group-[.htmx-request]:hidden">♻️</span> Reclassificar IA
+            </button>
         </div>
     </div>
 
@@ -40,7 +49,7 @@
     {% if rodando == 'categorizacao' and progresso %}
     <div class="space-y-2" data-progresso-categorizacao>
         <div class="flex flex-wrap items-baseline justify-between gap-2 text-sm text-gray-700 dark:text-gray-300" role="status" aria-live="polite">
-            <span>🤖 Categorizando com IA: <strong>{{ progresso.processadas }}</strong> de <strong>{{ progresso.total }}</strong> transação(ões)</span>
+            <span>🤖 {{ 'Reclassificando' if progresso.reclassificacao else 'Categorizando' }} com IA: <strong>{{ progresso.processadas }}</strong> de <strong>{{ progresso.total }}</strong> transação(ões)</span>
             <span class="flex items-center gap-3">
                 <span class="font-semibold tabular-nums">{{ progresso.percentual }}%</span>
                 {% if progresso.cancelando %}
@@ -152,7 +161,7 @@
 
     {% if ultima_categorizacao %}
     <p class="text-xs text-gray-500 dark:text-gray-400">
-        Última categorização de pendentes: {{ ultima_categorizacao.categorizadas }} categorizada(s),
+        Última {{ 'reclassificação (IA)' if ultima_categorizacao.reclassificacao else 'categorização de pendentes' }}: {{ ultima_categorizacao.categorizadas }} categorizada(s),
         {{ ultima_categorizacao.sem_categoria }} sem categoria{% if ultima_categorizacao.ia_indisponivel %} — IA indisponível{% endif %}{% if ultima_categorizacao.cancelada %} — cancelada ({{ ultima_categorizacao.restantes }} ainda pendente(s)){% endif %}.
     </p>
     {% endif %}
