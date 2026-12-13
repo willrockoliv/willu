@@ -32,6 +32,7 @@ ITEM = "00000000-0000-4000-8000-000000000002"
 def _estado_agendador(monkeypatch):
     monkeypatch.setattr(agendador, "_rodando", None)
     monkeypatch.setattr(agendador, "progresso_categorizacao", None)
+    monkeypatch.setattr(agendador, "_cancelar_categorizacao", False)
     monkeypatch.setattr(agendador, "ultima_categorizacao", None)
 
 
@@ -262,6 +263,48 @@ class TestSincronizacaoPluggy:
             assert all(t.categoria_id is not None for t in transacoes)
             aluguel = next(t for t in transacoes if t.descricao == "Aluguel")
             assert (aluguel.categoria_id, aluguel.categoria_confianca) == (moradia_id, None)
+
+
+class TestCancelarCategorizacao:
+    async def test_cancelar_para_apos_a_transacao_atual_e_mantem_o_feito(self, client, monkeypatch, ollama_on):
+        conta_id, _, _, transporte_id = await _cenario()
+        async with async_session_test() as db:
+            db.add_all([Transacao(conta_id=conta_id, descricao=f"UBER {i}", valor_previsto=-30,
+                                  data_vencimento=date.today(), status=StatusTransacao.EXECUTADA) for i in range(3)])
+            await db.commit()
+        _mock_http(monkeypatch, {}, {}, escolha=f"c{transporte_id}")
+        original = agendador.categorizar_transacoes
+
+        async def cancela_no_primeiro(db, itens, ao_processar, deve_parar):
+            def processar(categorizada):
+                ao_processar(categorizada)
+                assert agendador.solicitar_cancelamento_categorizacao()
+            return await original(db, itens, ao_processar=processar, deve_parar=deve_parar)
+
+        monkeypatch.setattr(agendador, "categorizar_transacoes", cancela_no_primeiro)
+        monkeypatch.setattr(agendador, "_rodando", "categorizacao")
+        resumo = await agendador.categorizar_pendentes(async_session_test)
+
+        assert (resumo["categorizadas"], resumo["cancelada"], resumo["restantes"]) == (1, True, 3)
+        assert agendador.progresso_categorizacao is None and agendador._cancelar_categorizacao is False
+        async with async_session_test() as db:
+            sem = (await db.execute(select(Transacao).where(Transacao.categoria_id.is_(None)))).scalars().all()
+            assert len(sem) == 3
+
+    async def test_cancelar_sem_categorizacao_em_andamento(self, client):
+        html = (await client.post("/sincronizacao/categorizar/cancelar")).text
+        assert "Nenhuma categorização em andamento." in html
+
+    async def test_cancelar_mostra_estado_cancelando(self, client, monkeypatch):
+        monkeypatch.setattr(agendador, "_rodando", "categorizacao")
+        monkeypatch.setattr(agendador, "progresso_categorizacao", {
+            "total": 8, "processadas": 2, "categorizadas": 2, "sem_categoria": 0, "iniciado_em": datetime.now(UTC)})
+        assert "/sincronizacao/categorizar/cancelar" in (await client.get("/sincronizacao/painel")).text
+
+        html = (await client.post("/sincronizacao/categorizar/cancelar")).text
+        assert agendador._cancelar_categorizacao is True
+        assert "Cancelamento solicitado" in html and "Cancelando…" in html
+        assert "/sincronizacao/categorizar/cancelar" not in html
 
 
 class TestProgressoCategorizacao:

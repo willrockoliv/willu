@@ -183,11 +183,13 @@ async def categorizar_transacoes(
     itens: list[tuple[Transacao, str | None]],
     transport: httpx.AsyncBaseTransport | None = None,
     ao_processar: Callable[[bool], None] | None = None,
+    deve_parar: Callable[[], bool] | None = None,
 ) -> dict:
     """
     Categoriza transações (sem categoria) via IA. itens: [(transacao, categoria_do_banco)].
     Grava categoria_id + categoria_confianca; abaixo do limiar a transação fica sem categoria.
-    `ao_processar(categorizada)` é chamado após cada transação classificada (progresso).
+    `ao_processar(categorizada)` é chamado após cada transação classificada (progresso);
+    `deve_parar()` é checado antes de cada uma (cancelamento — o que já foi classificado é mantido).
     """
     resumo = {"categorizadas": 0, "sem_categoria": 0, "ia_indisponivel": False}
     if not itens:
@@ -198,6 +200,8 @@ async def categorizar_transacoes(
         return resumo
     classificador = ClassificadorLLM(await carregar_categorias(db), transport=transport)
     for transacao, categoria_banco in itens:
+        if deve_parar and deve_parar():
+            break
         if transacao.categoria_id is not None or transacao.transferencia:
             continue
         resultado = None

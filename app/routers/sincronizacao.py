@@ -94,3 +94,10 @@ async def categorizar(request: Request, db: AsyncSession = Depends(get_db)):
     if agendador.iniciar_em_background("categorizacao") is None:
         return await _painel(request, db, erro="Já existe uma sincronização ou categorização em andamento.")
     return await _painel(request, db, mensagem="Categorização iniciada.")
+
+
+@router.post("/categorizar/cancelar", response_class=HTMLResponse)
+async def cancelar_categorizacao(request: Request, db: AsyncSession = Depends(get_db)):
+    if not agendador.solicitar_cancelamento_categorizacao():
+        return await _painel(request, db, erro="Nenhuma categorização em andamento.")
+    return await _painel(request, db, mensagem="Cancelamento solicitado: para após a transação atual.")

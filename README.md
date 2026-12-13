@@ -139,7 +139,7 @@ Em uma subconta Pluggy sem lançamentos existentes, **Importar transações** im
 
 **Pagamentos de fatura** (inclusive antecipados) são marcados como **transferência** dos dois lados: o crédito no cartão (`operationType`/descrição) e o débito na corrente (palavras-chave ou pareamento por valor ±3 dias com o pagamento no cartão da mesma conta pai). Transferências ficam fora de gastos, categorias e da IA; o toggle *Transferência entre contas próprias* no formulário da transação corrige casos não detectados.
 
-**Sincronização automática**: após a importação inicial, a seção *Sincronização automática* da página **Contas** lê periodicamente as novas transações liquidadas (padrão: 1x/dia às 07:00 BRT; configurável por horários diários ou intervalo em horas, com botão *Sincronizar agora*). Cada transação nova é conciliada com uma Projetada da mesma conta (data ±3 dias, valor ±5%, mantendo a categoria dela) ou criada como Executada e categorizada pela IA; o saldo inicial é recalculado para bater com o saldo do banco. Cada sincronização também procura **contas e cartões novos** nos bancos já conectados (ex.: o cartão de um banco conectado antes do suporte a cartões) e faz a importação inicial deles; uma subconta cadastrada à mão no mesmo banco, do mesmo tipo e sem lançamentos, é vinculada à da Pluggy em vez de duplicada. As transações dessa importação inicial ficam para o botão *Categorizar pendentes*, que mostra uma barra de progresso (processadas de total, %, categorizadas/sem categoria e tempo restante estimado) atualizada a cada 2 s. A Pluggy atualiza os dados do banco cerca de 1x por dia. O agendador roda dentro do processo web (`SYNC_SCHEDULER_ENABLED`); use um único worker do Uvicorn.
+**Sincronização automática**: após a importação inicial, a seção *Sincronização automática* da página **Contas** lê periodicamente as novas transações liquidadas (padrão: 1x/dia às 07:00 BRT; configurável por horários diários ou intervalo em horas, com botão *Sincronizar agora*). Cada transação nova é conciliada com uma Projetada da mesma conta (data ±3 dias, valor ±5%, mantendo a categoria dela) ou criada como Executada e categorizada pela IA; o saldo inicial é recalculado para bater com o saldo do banco. Cada sincronização também procura **contas e cartões novos** nos bancos já conectados (ex.: o cartão de um banco conectado antes do suporte a cartões) e faz a importação inicial deles; uma subconta cadastrada à mão no mesmo banco, do mesmo tipo e sem lançamentos, é vinculada à da Pluggy em vez de duplicada. As transações dessa importação inicial ficam para o botão *Categorizar pendentes*, que mostra uma barra de progresso (processadas de total, %, categorizadas/sem categoria e tempo restante estimado) atualizada a cada 2 s, com botão *Cancelar* (para após a transação atual, mantendo o que já foi categorizado). A Pluggy atualiza os dados do banco cerca de 1x por dia. O agendador roda dentro do processo web (`SYNC_SCHEDULER_ENABLED`); use um único worker do Uvicorn.
 
 Para bancos existentes, execute `alembic upgrade head` antes de iniciar a versão atualizada (o `entrypoint.sh` faz isso no Docker).
 
@@ -168,7 +168,7 @@ O próprio serviço `ollama` baixa os modelos (`OLLAMA_MODEL` e `OLLAMA_CLASSIF_
 pytest tests/ -v
 ```
 
-**311 testes passando:**
+**314 testes passando:**
 
 | Arquivo | Testes | Escopo |
 |---------|--------|--------|
@@ -179,7 +179,7 @@ pytest tests/ -v
 | `test_conciliacao.py` | 18 | Motor conciliação — dicionário, fuzzy, palavras-chave, prioridades |
 | `test_models.py` | 18 | Models — `valor_efetivo`, `repr`, enums (incluindo Esporádica) |
 | `test_ollama.py` | 34 | Classificador d1-omni (`/v1/systemone`) e chat (Ollama mockado) |
-| `test_sincronizacao.py` | 39 | Agendador, sync Pluggy incremental (corrente e cartão, descoberta de contas novas), categorização por IA (com progresso), rotas do painel |
+| `test_sincronizacao.py` | 42 | Agendador, sync Pluggy incremental (corrente e cartão, descoberta de contas novas), categorização por IA (com progresso e cancelamento), rotas do painel |
 | `test_fatura.py` | 16 | Ciclos de fatura, projeção de faturas no vencimento (pagamentos e projetadas), resumo do cartão |
 | `test_transferencias.py` | 6 | Detecção e pareamento de pagamentos de fatura |
 | `test_dashboard.py` | 11 | Seleção de contas, saldo livre, ranking de categorias, lista paginada, partials multi-conta |

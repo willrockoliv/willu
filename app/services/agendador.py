@@ -33,6 +33,7 @@ _tarefas: set[asyncio.Task] = set()
 ultima_categorizacao: dict | None = None
 # Progresso da categorização em andamento: {total, processadas, categorizadas, sem_categoria, iniciado_em}
 progresso_categorizacao: dict | None = None
+_cancelar_categorizacao = False
 
 
 class ConfigInvalida(ValueError):
@@ -298,13 +299,23 @@ def resumo_progresso_sync(progresso: dict | None, agora: datetime) -> dict | Non
     return {**progresso, "restantes": restantes, "percentual": percentual, "eta": eta}
 
 
+def solicitar_cancelamento_categorizacao() -> bool:
+    """Pede para a categorização em andamento parar após a transação atual. False se nada estiver rodando."""
+    global _cancelar_categorizacao
+    if _rodando != "categorizacao" or progresso_categorizacao is None:
+        return False
+    _cancelar_categorizacao = True
+    progresso_categorizacao["cancelando"] = True
+    return True
+
+
 def progresso_atual() -> dict | None:
     return resumo_progresso_sync(progresso_categorizacao, _agora())
 
 
 async def categorizar_pendentes(sessionmaker=None) -> dict:
     """Categoriza via IA todas as transações sem categoria (em lotes, persistindo o progresso)."""
-    global ultima_categorizacao, progresso_categorizacao
+    global ultima_categorizacao, progresso_categorizacao, _cancelar_categorizacao
     sessionmaker = sessionmaker or database.async_session
     resumo = {"categorizadas": 0, "sem_categoria": 0, "ia_indisponivel": False}
     pendente = (Transacao.categoria_id.is_(None), Transacao.transferencia.is_(False))
@@ -312,6 +323,7 @@ async def categorizar_pendentes(sessionmaker=None) -> dict:
         total = (await db.execute(select(func.count(Transacao.id)).where(*pendente))).scalar_one()
     progresso = {"total": total, "processadas": 0, "categorizadas": 0, "sem_categoria": 0, "iniciado_em": _agora()}
     progresso_categorizacao = progresso
+    _cancelar_categorizacao = False
 
     def ao_processar(categorizada: bool) -> None:
         progresso["processadas"] += 1
@@ -328,15 +340,23 @@ async def categorizar_pendentes(sessionmaker=None) -> dict:
                 if not lote:
                     break
                 ultimo_id = lote[-1].id
-                parcial = await categorizar_transacoes(db, [(t, None) for t in lote], ao_processar=ao_processar)
+                parcial = await categorizar_transacoes(
+                    db, [(t, None) for t in lote], ao_processar=ao_processar,
+                    deve_parar=lambda: _cancelar_categorizacao,
+                )
                 await db.commit()
             resumo["categorizadas"] += parcial["categorizadas"]
             resumo["sem_categoria"] += parcial["sem_categoria"]
             if parcial["ia_indisponivel"]:
                 resumo["ia_indisponivel"] = True
                 break
+            if _cancelar_categorizacao:
+                resumo["cancelada"] = True
+                resumo["restantes"] = max(total - progresso["processadas"], 0)
+                break
     finally:
         progresso_categorizacao = None
+        _cancelar_categorizacao = False
     resumo["concluido_em"] = _agora().isoformat()
     ultima_categorizacao = resumo
     return resumo
