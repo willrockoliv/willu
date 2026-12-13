@@ -713,6 +713,24 @@ class TestTransacoesAPI:
         assert response.status_code == 200
 
     @pytest.mark.asyncio
+    async def test_filtrar_transacoes_por_categoria(self, client):
+        await self._criar_conta_e_categoria(client)
+        hoje = date.today()
+        base = {"conta_id": "1", "valor_previsto": "10", "tipo_valor": "despesa",
+                "data_vencimento": hoje.isoformat(), "status": "Projetada"}
+        await client.post("/transacoes/", data={**base, "categoria_id": "1", "descricao": "Com aluguel"})
+        await client.post("/transacoes/", data={**base, "descricao": "Sem nada"})
+
+        por_id = (await client.get("/transacoes/lista?categoria=1")).text
+        assert "Com aluguel" in por_id and "Sem nada" not in por_id
+        sem = (await client.get("/transacoes/lista?categoria=sem")).text
+        assert "Sem nada" in sem and "Com aluguel" not in sem
+        assert "Com aluguel" in (await client.get("/transacoes/lista?categoria=abc")).text
+        pagina = (await client.get("/transacoes/?categoria=1")).text
+        assert "Com aluguel" in pagina and "Sem nada" not in pagina
+        assert "&categoria=1" in pagina
+
+    @pytest.mark.asyncio
     async def test_criar_transacao_despesa(self, client):
         """Criar despesa deve converter valor para negativo."""
         await self._criar_conta_e_categoria(client)

@@ -17,7 +17,7 @@
                 class="px-3 py-2 bg-primary-600 hover:bg-primary-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors">
                 Sincronizar agora
             </button>
-            <button type="button" hx-post="{{ request.scope.root_path }}/sincronizacao/categorizar"
+            <button type="button" hx-post="{{ request.scope.root_path }}/sincronizacao/categorizar" hx-include="#periodo-categorizacao"
                 hx-target="#sincronizacao-painel" hx-swap="outerHTML" hx-disabled-elt="this"
                 {% if rodando or not ia_habilitada %}disabled{% endif %}
                 class="group inline-flex items-center gap-2 px-3 py-2 border border-primary-600 text-primary-700 dark:text-primary-300 hover:bg-primary-50 dark:hover:bg-gray-700 disabled:opacity-50 text-sm font-medium rounded-lg transition-colors">
@@ -29,7 +29,7 @@
                 <span class="group-[.htmx-request]:hidden">🤖</span> Categorizar pendentes
                 {% endif %}
             </button>
-            <button type="button" hx-post="{{ request.scope.root_path }}/sincronizacao/reclassificar"
+            <button type="button" hx-post="{{ request.scope.root_path }}/sincronizacao/reclassificar" hx-include="#periodo-categorizacao"
                 hx-target="#sincronizacao-painel" hx-swap="outerHTML" hx-disabled-elt="this"
                 hx-confirm="Refazer a categorização de TODAS as transações que a IA já categorizou (🤖)? As que você categorizou manualmente ficam intactas e servem de base. As que a IA não conseguir decidir ficarão sem categoria."
                 title="Refaz as categorias aplicadas pela IA usando como base só as suas categorizações manuais"
@@ -39,6 +39,35 @@
                 <span class="group-[.htmx-request]:hidden">♻️</span> Reclassificar IA
             </button>
         </div>
+    </div>
+
+    <div id="periodo-categorizacao" class="flex flex-wrap items-end gap-3 text-sm">
+        <div>
+            <label for="periodo-select" class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Período da categorização por IA</label>
+            <select id="periodo-select" name="periodo" {% if rodando %}disabled{% endif %}
+                onchange="document.getElementById('periodo-datas').classList.toggle('hidden', this.value !== 'personalizado')"
+                class="rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white px-3 py-2 text-sm">
+                <option value="tudo">Todo o período</option>
+                <option value="mes_atual">Mês atual</option>
+                <option value="mes_anterior">Mês anterior</option>
+                <option value="30d">Últimos 30 dias</option>
+                <option value="90d">Últimos 90 dias</option>
+                <option value="365d">Últimos 12 meses</option>
+                <option value="personalizado">Personalizado…</option>
+            </select>
+        </div>
+        <div id="periodo-datas" class="hidden"><div class="flex flex-wrap items-end gap-2">
+            <div>
+                <label for="periodo-inicio" class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">De</label>
+                <input id="periodo-inicio" type="date" name="data_inicio" {% if rodando %}disabled{% endif %}
+                    class="rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white px-3 py-2 text-sm">
+            </div>
+            <div>
+                <label for="periodo-fim" class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Até</label>
+                <input id="periodo-fim" type="date" name="data_fim" {% if rodando %}disabled{% endif %}
+                    class="rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white px-3 py-2 text-sm">
+            </div>
+        </div></div>
     </div>
 
     {% if mensagem %}<p class="text-sm text-accent-700 dark:text-accent-400" role="status">{{ mensagem }}</p>{% endif %}

@@ -18,12 +18,22 @@ router = APIRouter(prefix="/transacoes", tags=["Transações"])
 templates = Jinja2Templates(directory="app/templates")
 
 
+def _filtrar_categoria(query, categoria: str | None):
+    """`categoria`: id da categoria ou 'sem' (sem categoria). Valor inválido é ignorado."""
+    if categoria == "sem":
+        return query.where(Transacao.categoria_id.is_(None))
+    if categoria and categoria.isdigit():
+        return query.where(Transacao.categoria_id == int(categoria))
+    return query
+
+
 @router.get("/", response_class=HTMLResponse)
 async def listar_transacoes(
     request: Request,
     conta_id: int | None = None,
     status: str | None = None,
     natureza: str | None = None,
+    categoria: str | None = None,
     mes: int | None = None,
     ano: int | None = None,
     db: AsyncSession = Depends(get_db),
@@ -44,6 +54,7 @@ async def listar_transacoes(
         query = query.join(Categoria, Transacao.categoria_id == Categoria.id).where(
             Categoria.natureza == natureza
         )
+    query = _filtrar_categoria(query, categoria)
 
     # Filtrar por mês/ano
     data_inicio = date(ano, mes, 1)
@@ -75,6 +86,7 @@ async def listar_transacoes(
             "conta_id": conta_id,
             "status_filtro": status,
             "natureza_filtro": natureza,
+            "categoria_filtro": categoria if categoria == "sem" or (categoria and categoria.isdigit()) else None,
             "naturezas": [n.value for n in NaturezaCategoria],
             "mes": mes,
             "ano": ano,
@@ -88,6 +100,7 @@ async def lista_transacoes_partial(
     request: Request,
     conta_id: int | None = None,
     natureza: str | None = None,
+    categoria: str | None = None,
     mes: int | None = None,
     ano: int | None = None,
     db: AsyncSession = Depends(get_db),
@@ -105,6 +118,7 @@ async def lista_transacoes_partial(
         query = query.join(Categoria, Transacao.categoria_id == Categoria.id).where(
             Categoria.natureza == natureza
         )
+    query = _filtrar_categoria(query, categoria)
 
     data_inicio = date(ano, mes, 1)
     if mes == 12:

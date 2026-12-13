@@ -1,7 +1,14 @@
 # 📋 Willu — Registro de Progresso
 
-> Última atualização: precisão da categorização por IA (memória manual, pistas, natureza, reclassificação)
+> Última atualização: filtro por categoria nas transações + período na categorização por IA
 > Propósito: Servir de contexto para LLMs nas próximas iterações de desenvolvimento.
+
+## Atualização: Filtro por categoria nas transações + período na categorização por IA
+
+- **Filtro por categoria** em `/transacoes/` e `/transacoes/lista` (`?categoria=<id|sem>`; valor inválido é ignorado). Select na barra de filtros; mês/ano/conta/natureza preservam o filtro.
+- **Período da categorização por IA**: select (todo o período, mês atual/anterior, 30/90 dias, 12 meses, personalizado De/Até) enviado via `hx-include` aos botões *Categorizar pendentes* e *Reclassificar IA*. `categorizar_pendentes(data_inicio, data_fim)` filtra por `data_vencimento` (inclusivo); `iniciar_em_background` repassa o período; resumo inclui `periodo`. Datas inválidas voltam com alerta.
+- **Testes**: 336 passando (+4).
+- **Débitos**: o painel é re-renderizado a cada resposta/polling e volta o período para "Todo o período"; o resumo da última categorização ainda não exibe o período.
 
 ---
 
