@@ -4,7 +4,7 @@ from alembic import context
 
 from app.config import get_settings
 from app.database import Base
-from app.models import Conta, Categoria, Transacao, DicionarioConciliacao, ConfigSync  # noqa: F401
+from app.models import Conta, GrupoConta, Categoria, Transacao, DicionarioConciliacao, ConfigSync  # noqa: F401
 
 config = context.config
 settings = get_settings()

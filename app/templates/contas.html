@@ -6,7 +6,7 @@
     <div class="flex flex-wrap items-start justify-between gap-4">
         <div>
             <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Contas</h1>
-            <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">Gerencie suas contas bancárias e carteiras</p>
+            <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">Cada conta agrupa suas subcontas: conta corrente e cartão de crédito</p>
         </div>
         <button id="pluggy-connect" type="button" data-token-url="{{ request.scope.root_path }}/api/connect-token"
             data-import-url="{{ request.scope.root_path }}/api/pluggy/importar-contas"
@@ -20,16 +20,41 @@
 
     <!-- Formulário de nova conta -->
     <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5">
-        <h2 class="text-sm font-semibold text-gray-700 dark:text-gray-200 mb-3">Nova Conta</h2>
-        <form hx-post="{{ request.scope.root_path }}/contas/" hx-target="#contas-lista" hx-swap="innerHTML" class="flex flex-wrap items-end gap-3">
+        <h2 class="text-sm font-semibold text-gray-700 dark:text-gray-200">Nova Conta</h2>
+        <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">Crie a conta (ex: Nubank) com a primeira subconta; depois adicione as demais dentro dela.</p>
+        <form hx-post="{{ request.scope.root_path }}/contas/" hx-target="#contas-lista" hx-swap="innerHTML" class="flex flex-wrap items-end gap-3"
+            hx-on::after-request="if (event.detail.successful) this.reset()">
             <div class="w-full sm:flex-1 sm:min-w-[200px]">
                 <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Nome</label>
-                <input type="text" name="nome" required placeholder="Ex: NuConta, Itaú, Carteira..."
+                <input type="text" name="nome" required placeholder="Ex: Nubank, Itaú, Carteira..."
                     class="w-full rounded-lg border-gray-300 shadow-sm focus:ring-primary-500 focus:border-primary-500 text-sm">
             </div>
-            <div class="w-full sm:w-40">
+            <div class="w-full sm:w-48">
+                <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Subconta</label>
+                <select name="tipo" id="nova-conta-tipo"
+                    class="w-full rounded-lg border-gray-300 shadow-sm focus:ring-primary-500 focus:border-primary-500 text-sm"
+                    onchange="document.querySelectorAll('[data-nova-cartao]').forEach(e => e.classList.toggle('hidden', this.value !== 'Cartão de crédito')); document.querySelectorAll('[data-nova-corrente]').forEach(e => e.classList.toggle('hidden', this.value === 'Cartão de crédito'))">
+                    {% for t in tipos %}<option value="{{ t.value }}">{{ t.value }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="w-full sm:w-40" data-nova-corrente>
                 <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Saldo Inicial (R$)</label>
                 <input type="number" name="saldo_inicial" step="0.01" value="0" placeholder="0,00"
+                    class="w-full rounded-lg border-gray-300 shadow-sm focus:ring-primary-500 focus:border-primary-500 text-sm">
+            </div>
+            <div class="hidden w-full sm:w-36" data-nova-cartao>
+                <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Limite (R$)</label>
+                <input type="number" name="limite" step="0.01" min="0"
+                    class="w-full rounded-lg border-gray-300 shadow-sm focus:ring-primary-500 focus:border-primary-500 text-sm">
+            </div>
+            <div class="hidden w-[calc(50%-0.375rem)] sm:w-28" data-nova-cartao>
+                <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Fechamento</label>
+                <input type="number" name="dia_fechamento" min="1" max="31" placeholder="Dia"
+                    class="w-full rounded-lg border-gray-300 shadow-sm focus:ring-primary-500 focus:border-primary-500 text-sm">
+            </div>
+            <div class="hidden w-[calc(50%-0.375rem)] sm:w-28" data-nova-cartao>
+                <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Vencimento</label>
+                <input type="number" name="dia_vencimento" min="1" max="31" placeholder="Dia"
                     class="w-full rounded-lg border-gray-300 shadow-sm focus:ring-primary-500 focus:border-primary-500 text-sm">
             </div>
             <button type="submit" class="w-full sm:w-auto px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white text-sm font-medium rounded-lg transition-colors">
@@ -93,7 +118,7 @@
                     showStatus(`${result.importadas} conta(s) importada(s); ${result.existentes} já cadastrada(s).${result.ignoradas ? ` ${result.ignoradas} conta(s) ignorada(s).` : ''}`);
                     await htmx.ajax('GET', button.dataset.listUrl, {target: '#contas-lista', swap: 'innerHTML'});
                 } else {
-                    showStatus('Nenhuma conta bancária em reais disponível. Tente novamente após a sincronização.');
+                    showStatus('Nenhuma conta corrente ou cartão em reais disponível. Tente novamente após a sincronização.');
                     retry.classList.remove('hidden');
                 }
             } catch (error) {
@@ -113,13 +138,17 @@
             const importButton = event.target.closest('[data-pluggy-transactions]');
             if (!importButton || importButton.disabled) return;
             importButton.disabled = true;
-            showStatus('Importando transações demo...');
+            showStatus('Importando transações...');
             try {
                 const response = await fetch(importButton.dataset.pluggyTransactions, { method: 'POST' });
                 const result = await response.json();
                 if (!response.ok) throw new Error(response.status === 409 ? result.detail : 'Falha ao importar transações.');
                 if (result.importadas) {
-                    showStatus(`${result.importadas} transação(ões) importada(s); ${result.pendentes} pendente(s) e ${result.futuras} futura(s) ignorada(s).`);
+                    const extras = importButton.hasAttribute('data-cartao')
+                        ? `incluindo ${result.pendentes} pendente(s) e ${result.futuras} parcela(s) futura(s)`
+                        : `${result.pendentes} pendente(s) e ${result.futuras} futura(s) ignorada(s)`;
+                    const transf = result.transferencias ? ` ${result.transferencias} pagamento(s) de fatura marcado(s) como transferência.` : '';
+                    showStatus(`${result.importadas} transação(ões) importada(s); ${extras}.${transf}`);
                     await htmx.ajax('GET', button.dataset.listUrl, {target: '#contas-lista', swap: 'innerHTML'});
                 } else {
                     showStatus('Nenhuma transação liquidada disponível. Tente novamente após a sincronização.');

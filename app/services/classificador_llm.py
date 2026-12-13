@@ -195,7 +195,7 @@ async def categorizar_transacoes(
         return resumo
     classificador = ClassificadorLLM(await carregar_categorias(db), transport=transport)
     for transacao, categoria_banco in itens:
-        if transacao.categoria_id is not None:
+        if transacao.categoria_id is not None or transacao.transferencia:
             continue
         resultado = None
         if not classificador.quebrado:

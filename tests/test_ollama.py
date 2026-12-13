@@ -292,3 +292,24 @@ class TestChatRotas:
     async def test_job_inexistente(self, client):
         d = (await client.get("/chat/resposta/naoexiste")).json()
         assert d["concluido"] and "expirada" in d["texto"]
+
+
+class TestContextoCartao:
+    def test_cartao_fora_do_saldo_e_transferencia_fora_das_despesas(self):
+        from app.services.chat_financeiro import montar_contexto_sync
+
+        contas = [
+            {"id": 1, "nome": "Nubank › Conta corrente", "saldo_inicial": 1000},
+            {"id": 2, "nome": "Nubank › Cartão de crédito", "saldo_inicial": 0, "cartao": True, "fatura": 350},
+        ]
+        base = {"valor_previsto": 0, "data_vencimento": date(2026, 1, 5),
+                "data_pagamento": date(2026, 1, 5), "status": "Executada", "categoria": None}
+        trans = [
+            {**base, "conta_id": 2, "descricao": "Mercado", "categoria": "Alimentação", "valor_realizado": -350},
+            {**base, "conta_id": 1, "descricao": "Pagamento fatura", "valor_realizado": -200, "transferencia": True},
+        ]
+        ctx = montar_contexto_sync(contas, trans, date(2026, 1, 20))
+        assert "Nubank › Conta corrente: R$ 800,00" in ctx
+        assert "Nubank › Cartão de crédito: R$ 350,00" in ctx
+        assert "despesas R$ 350,00" in ctx
+        assert "Pagamento fatura" not in ctx

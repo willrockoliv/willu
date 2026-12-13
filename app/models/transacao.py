@@ -1,6 +1,6 @@
 import enum
 from datetime import date
-from sqlalchemy import String, Numeric, Enum, ForeignKey, Date, Text
+from sqlalchemy import Boolean, false, String, Numeric, Enum, ForeignKey, Date, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 
@@ -31,6 +31,10 @@ class Transacao(Base):
     pluggy_transaction_id: Mapped[str | None] = mapped_column(String(100), unique=True, nullable=True)
     parcela_atual: Mapped[int | None] = mapped_column(nullable=True)
     total_parcelas: Mapped[int | None] = mapped_column(nullable=True)
+    # Movimentação entre contas próprias (ex: pagamento de fatura) — fora de gastos/categorias
+    transferencia: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    # Lançamento ainda PENDING na Pluggy (cartão): pode mudar de id ao ser postado
+    pluggy_pendente: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
 
     conta: Mapped["Conta"] = relationship(back_populates="transacoes")  # noqa: F821
     categoria: Mapped["Categoria"] = relationship(back_populates="transacoes")  # noqa: F821

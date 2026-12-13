@@ -388,3 +388,155 @@ class TestBadgeIA:
         async with async_session_test() as db:
             t = await db.get(Transacao, ids[0])
             assert (t.categoria_id, t.categoria_confianca) == (ids[2], None)
+
+
+CARTAO = "00000000-0000-4000-8000-00000000000c"
+
+
+def _mock_cartao(monkeypatch, transacoes: dict, saldos: dict, account_extra: dict | None = None):
+    """Pluggy com uma conta corrente (CONTA_A) e um cartão (CARTAO) no mesmo item."""
+
+    def responder(request: httpx.Request) -> httpx.Response:
+        caminho = request.url.path
+        if caminho == "/auth":
+            return httpx.Response(200, json={"apiKey": "test-api-key"})
+        if caminho == f"/items/{ITEM}":
+            return httpx.Response(200, json={"status": "UPDATED", "executionStatus": "SUCCESS",
+                                              "lastUpdatedAt": "2026-01-01T00:00:00Z", "connector": {"name": "Nubank"}})
+        if caminho.startswith("/accounts/"):
+            account = caminho.rsplit("/", 1)[1]
+            dados = {"id": account, "itemId": ITEM, "currencyCode": "BRL", "balance": saldos[account],
+                     "updatedAt": "2026-01-01T00:00:00Z", "type": "BANK"}
+            if account == CARTAO:
+                dados.update({"type": "CREDIT", "subtype": "CREDIT_CARD", **(account_extra or {})})
+            return httpx.Response(200, json=dados)
+        assert caminho == "/v2/transactions"
+        return httpx.Response(200, json={"results": transacoes.get(request.url.params["accountId"], []), "next": None})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(pluggy.httpx, "AsyncClient", lambda **kw: real(**{**kw, "transport": httpx.MockTransport(responder)}))
+
+
+def _txn_cartao(tid, amount, dia, status="POSTED", descricao=None, operation_type=None, parcela=None):
+    dados = {
+        "id": tid, "accountId": CARTAO, "description": descricao or tid, "amount": amount,
+        "date": dia.isoformat() + "T12:00:00Z", "currencyCode": "BRL", "status": status,
+        "type": "DEBIT" if amount > 0 else "CREDIT",
+    }
+    if operation_type:
+        dados["operationType"] = operation_type
+    if parcela:
+        dados["creditCardMetadata"] = {"installmentNumber": parcela[0], "totalInstallments": parcela[1]}
+    return dados
+
+
+async def _contas_nubank():
+    from app.models.conta import GrupoConta, TipoConta
+
+    async with async_session_test() as db:
+        grupo = GrupoConta(nome="Nubank")
+        db.add(grupo)
+        await db.flush()
+        corrente = Conta(nome="Conta corrente", grupo_id=grupo.id, saldo_inicial=0, pluggy_account_id=CONTA_A)
+        cartao = Conta(nome="Cartão", grupo_id=grupo.id, tipo=TipoConta.CARTAO, saldo_inicial=0, pluggy_account_id=CARTAO)
+        db.add_all([corrente, cartao])
+        await db.commit()
+        return corrente.id, cartao.id
+
+
+class TestCartaoPluggy:
+    async def test_importa_cartao_inverte_sinal_pendentes_parcelas_e_pareia_pagamento(self, client, monkeypatch, pluggy_on):
+        hoje = date.today()
+        corrente_id, cartao_id = await _contas_nubank()
+        _mock_cartao(monkeypatch, {
+            CONTA_A: [
+                _txn("pix-fatura", CONTA_A, -150, hoje - timedelta(days=3), descricao="Pix enviado Nu Pagamentos"),
+                _txn("mercado", CONTA_A, -80, hoje - timedelta(days=2), descricao="Mercado"),
+            ],
+            CARTAO: [
+                _txn_cartao("compra", 200, hoje - timedelta(days=5), descricao="Restaurante"),
+                _txn_cartao("estorno", -20, hoje - timedelta(days=4), descricao="Estorno Uber"),
+                _txn_cartao("pagto", -150, hoje - timedelta(days=2), descricao="Pagamento recebido",
+                            operation_type="PAGAMENTO_FATURA"),
+                _txn_cartao("pend", 35, hoje, status="PENDING", descricao="Padaria"),
+                _txn_cartao("parc", 100, hoje + timedelta(days=30), status="PENDING", descricao="TV", parcela=(2, 10)),
+            ],
+        }, {CONTA_A: 1000, CARTAO: 215}, {"creditData": {"creditLimit": 2000, "availableCreditLimit": 1685}})
+
+        r = await client.post(f"/api/pluggy/contas/{cartao_id}/importar-transacoes")
+        assert r.status_code == 200, r.text
+        assert r.json()["importadas"] == 5
+        r = await client.post(f"/api/pluggy/contas/{corrente_id}/importar-transacoes")
+        assert r.status_code == 200, r.text
+
+        async with async_session_test() as db:
+            cartao = await db.get(Conta, cartao_id)
+            assert cartao.saldo_inicial == 0 and cartao.fatura_aberta == Decimal("215.00")
+            assert cartao.limite == Decimal("2000.00")
+            ts = {t.pluggy_transaction_id: t for t in (await db.execute(select(Transacao))).scalars().all()}
+            assert ts["compra"].valor_realizado == Decimal("-200.00") and not ts["compra"].transferencia
+            assert ts["estorno"].valor_realizado == Decimal("20.00") and not ts["estorno"].transferencia
+            assert ts["pagto"].transferencia
+            assert ts["pend"].pluggy_pendente and ts["pend"].status == StatusTransacao.EXECUTADA
+            assert ts["parc"].status == StatusTransacao.PROJETADA
+            assert (ts["parc"].parcela_atual, ts["parc"].total_parcelas) == (2, 10)
+            assert ts["pix-fatura"].transferencia  # pareado pelo valor/data no mesmo grupo
+            assert not ts["mercado"].transferencia
+
+    async def test_sync_cartao_substitui_pendente_postada_herdando_categoria(self, client, monkeypatch, pluggy_on):
+        hoje = date.today()
+        _, cartao_id = await _contas_nubank()
+        async with async_session_test() as db:
+            cat = Categoria(nome="Alimentação", tipo=TipoCategoria.DESPESA, natureza=NaturezaCategoria.VARIAVEL)
+            db.add(cat)
+            await db.flush()
+            cartao = await db.get(Conta, cartao_id)
+            cartao.pluggy_importacao_data = hoje - timedelta(days=1)
+            db.add(Transacao(conta_id=cartao_id, descricao="Padaria", descricao_banco="Padaria", valor_previsto=-35,
+                             valor_realizado=-35, data_vencimento=hoje - timedelta(days=1),
+                             data_pagamento=hoje - timedelta(days=1), status=StatusTransacao.EXECUTADA,
+                             pluggy_transaction_id="pend-1", pluggy_pendente=True, categoria_id=cat.id))
+            await db.commit()
+            cat_id = cat.id
+
+        _mock_cartao(monkeypatch, {CARTAO: [
+            _txn_cartao("posted-1", 35, hoje - timedelta(days=1), descricao="Padaria"),
+        ]}, {CARTAO: 35}, {"creditData": {"balanceDueDate": (hoje + timedelta(days=20)).isoformat() + "T00:00:00Z"}})
+        async with async_session_test() as db:
+            resumo, novas = await pluggy.sincronizar_conta(cartao_id, db)
+            await db.commit()
+        assert novas == []
+        async with async_session_test() as db:
+            ts = (await db.execute(select(Transacao))).scalars().all()
+            assert [(t.pluggy_transaction_id, t.categoria_id, t.pluggy_pendente) for t in ts] == [("posted-1", cat_id, False)]
+            cartao = await db.get(Conta, cartao_id)
+            assert cartao.fatura_aberta == Decimal("35.00") and cartao.saldo_inicial == 0
+            assert cartao.fatura_vencimento == hoje + timedelta(days=20)
+
+    async def test_sync_cartao_pendente_nao_consome_projetada_do_usuario(self, client, monkeypatch, pluggy_on):
+        hoje = date.today()
+        _, cartao_id = await _contas_nubank()
+        async with async_session_test() as db:
+            cartao = await db.get(Conta, cartao_id)
+            cartao.pluggy_importacao_data = hoje - timedelta(days=1)
+            db.add(Transacao(conta_id=cartao_id, descricao="Streaming", valor_previsto=-40,
+                             data_vencimento=hoje, status=StatusTransacao.PROJETADA))
+            await db.commit()
+
+        pluggy_txns = {CARTAO: [_txn_cartao("pend-1", 40, hoje, status="PENDING", descricao="NETFLIX")]}
+        extra = {"creditData": {"balanceDueDate": (hoje + timedelta(days=20)).isoformat() + "T00:00:00Z"}}
+        _mock_cartao(monkeypatch, pluggy_txns, {CARTAO: 40}, extra)
+        async with async_session_test() as db:
+            await pluggy.sincronizar_conta(cartao_id, db)
+            await db.commit()
+
+        pluggy_txns[CARTAO] = [_txn_cartao("posted-1", 40, hoje, descricao="NETFLIX")]
+        async with async_session_test() as db:
+            resumo, _ = await pluggy.sincronizar_conta(cartao_id, db)
+            await db.commit()
+        assert resumo["conciliadas"] == 1
+        async with async_session_test() as db:
+            ts = (await db.execute(select(Transacao))).scalars().all()
+            assert [(t.descricao, t.pluggy_transaction_id, t.status, t.pluggy_pendente) for t in ts] == [
+                ("Streaming", "posted-1", StatusTransacao.EXECUTADA, False)
+            ]

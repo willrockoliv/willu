@@ -1,0 +1,87 @@
+<!-- Transações do Dashboard (paginada, consolidada) -->
+{% set base_url = request.scope.root_path ~ '/api/dashboard/transacoes?' ~ filtro_qs ~ ('&categoria=' ~ categoria if categoria else '') %}
+<div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+    <p class="text-xs text-gray-500 dark:text-gray-400">
+        {{ total }} transaç{{ 'ão' if total == 1 else 'ões' }}
+        {% if categoria %}
+        · filtrado por categoria
+        <button
+            hx-get="{{ request.scope.root_path }}/api/dashboard/transacoes?{{ filtro_qs }}"
+            hx-target="#dashboard-transacoes"
+            class="ml-1 text-primary-600 dark:text-primary-400 hover:underline"
+        >limpar filtro</button>
+        {% endif %}
+    </p>
+</div>
+{% if transacoes %}
+<div class="overflow-x-auto">
+    <table class="w-full text-sm">
+        <thead>
+            <tr class="border-b border-gray-200 dark:border-gray-700">
+                <th class="text-left py-2 px-2 sm:px-3 font-medium text-gray-500 dark:text-gray-400">Data</th>
+                <th class="text-left py-2 px-2 sm:px-3 font-medium text-gray-500 dark:text-gray-400">Descrição</th>
+                <th class="hidden md:table-cell text-left py-2 px-3 font-medium text-gray-500 dark:text-gray-400">Conta</th>
+                <th class="hidden md:table-cell text-left py-2 px-3 font-medium text-gray-500 dark:text-gray-400">Categoria</th>
+                <th class="text-right py-2 px-2 sm:px-3 font-medium text-gray-500 dark:text-gray-400">Valor</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for t in transacoes %}
+            {% set data_t = t.data_pagamento or t.data_vencimento %}
+            <tr class="border-b border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
+                <td class="py-2 px-2 sm:px-3 text-gray-600 dark:text-gray-300 whitespace-nowrap">
+                    <span class="sm:hidden">{{ data_t.strftime('%d/%m') }}</span>
+                    <span class="hidden sm:inline">{{ data_t.strftime('%d/%m/%Y') }}</span>
+                </td>
+                <td class="py-2 px-2 sm:px-3">
+                    <span class="font-medium text-gray-800 dark:text-gray-100">{{ t.descricao }}</span>
+                    <div class="mt-0.5 flex flex-wrap items-center gap-1 text-[11px]">
+                        {% if t.conta.is_cartao %}
+                        <span class="px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300">💳 Cartão</span>
+                        {% endif %}
+                        {% if t.transferencia %}
+                        <span class="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300" title="Pagamento de fatura / transferência entre contas próprias — fora dos gastos">↔ Transferência</span>
+                        {% endif %}
+                        {% if t.total_parcelas %}
+                        <span class="px-1.5 py-0.5 rounded bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300">{{ t.parcela_atual }}/{{ t.total_parcelas }}</span>
+                        {% endif %}
+                        {% if t.pluggy_pendente %}
+                        <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">Pendente</span>
+                        {% elif t.status.value == 'Projetada' %}
+                        <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">📋 Projetada</span>
+                        {% endif %}
+                        <span class="md:hidden text-gray-500 dark:text-gray-400">{{ t.conta.nome_completo }}{% if t.categoria %} · {{ t.categoria.nome }}{% endif %}</span>
+                    </div>
+                </td>
+                <td class="hidden md:table-cell py-2 px-3 text-gray-600 dark:text-gray-300 whitespace-nowrap">{{ t.conta.nome_completo }}</td>
+                <td class="hidden md:table-cell py-2 px-3 text-gray-600 dark:text-gray-300">
+                    {% if t.categoria %}{{ t.categoria.nome }}{% if t.categoria_confianca is not none %} <span class="text-xs text-gray-400">🤖</span>{% endif %}
+                    {% elif t.transferencia %}<span class="text-gray-400 dark:text-gray-500">—</span>
+                    {% else %}<span class="text-gray-400 dark:text-gray-500">Sem categoria</span>{% endif %}
+                </td>
+                <td class="py-2 px-2 sm:px-3 text-right font-medium whitespace-nowrap
+                    {% if t.transferencia %}text-gray-500 dark:text-gray-400
+                    {% elif t.valor_efetivo >= 0 %}text-accent-600 dark:text-accent-400{% else %}text-red-600 dark:text-red-400{% endif %}">
+                    {% if t.valor_efetivo >= 0 %}+{% else %}−{% endif %}R$ {{ "%.2f" | format(t.valor_efetivo | abs) }}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% if paginas > 1 %}
+<div class="flex items-center justify-between mt-3 text-sm">
+    <button
+        {% if pagina > 1 %}hx-get="{{ base_url }}&pagina={{ pagina - 1 }}" hx-target="#dashboard-transacoes"{% else %}disabled{% endif %}
+        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-600 text-gray-600 dark:text-gray-300 disabled:opacity-40 hover:bg-gray-50 dark:hover:bg-gray-700"
+    >← Anterior</button>
+    <span class="text-xs text-gray-500 dark:text-gray-400">Página {{ pagina }} de {{ paginas }}</span>
+    <button
+        {% if pagina < paginas %}hx-get="{{ base_url }}&pagina={{ pagina + 1 }}" hx-target="#dashboard-transacoes"{% else %}disabled{% endif %}
+        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-600 text-gray-600 dark:text-gray-300 disabled:opacity-40 hover:bg-gray-50 dark:hover:bg-gray-700"
+    >Próxima →</button>
+</div>
+{% endif %}
+{% else %}
+<div class="text-center py-8 text-gray-400 dark:text-gray-500 text-sm">Nenhuma transação neste período.</div>
+{% endif %}

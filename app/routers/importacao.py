@@ -9,6 +9,7 @@ from app.database import get_db
 from app.models.conta import Conta
 from app.models.categoria import Categoria
 from app.models.transacao import Transacao
+from app.services.contas import listar_contas
 from app.services.importacao import importar_ofx, importar_csv, detectar_formato
 from app.services.conciliacao import conciliar_linha, confirmar_conciliacao
 from app.services.classificador_llm import ClassificadorLLM
@@ -20,8 +21,7 @@ templates = Jinja2Templates(directory="app/templates")
 
 @router.get("/", response_class=HTMLResponse)
 async def pagina_importacao(request: Request, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Conta).order_by(Conta.nome))
-    contas = result.scalars().all()
+    contas = await listar_contas(db)
     return templates.TemplateResponse(
         request, "importacao.html", {"contas": contas}
     )

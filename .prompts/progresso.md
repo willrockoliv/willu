@@ -1,7 +1,24 @@
 # 📋 Willu — Registro de Progresso
 
-> Última atualização: sincronização periódica Pluggy + categorização d1-omni
+> Última atualização: cartão de crédito, contas pai/subcontas e dashboard consolidado
 > Propósito: Servir de contexto para LLMs nas próximas iterações de desenvolvimento.
+
+---
+
+## Atualização: Cartão de crédito + contas pai/subcontas + dashboard consolidado
+
+- **Modelo**: nova tabela `grupos_conta` (`GrupoConta`, "conta pai": `nome`, `pluggy_item_id` único). `contas` vira subconta: `grupo_id`, `tipo` (`TipoConta`: `Conta corrente` | `Cartão de crédito`, varchar — `native_enum=False`), dados do cartão (`final_cartao`, `limite`, `limite_disponivel`, `dia_fechamento`, `dia_vencimento`, `fatura_aberta`, `fatura_fechamento`, `fatura_vencimento`). `transacoes`: `transferencia`, `pluggy_pendente`. Listener `before_flush` cria um pai para toda conta nova sem grupo. `Conta.nome_completo` = "Pai › Sub" (exige `grupo` carregado). Migração `d5f1b7c3e9a2` (idempotente; um pai por conta existente).
+- **Pluggy**: `importar_contas` importa `BANK` + `CREDIT` em BRL no pai do `itemId` (nome = conector via `GET /items/{id}`). Cartão: sinal invertido, `PENDING` → `pluggy_pendente`, data futura → Projetada, parcelas de `creditCardMetadata`, sem ajuste de `saldo_inicial`; `fatura_aberta`/limites/datas de `balance`/`creditData`. Sync: pendentes que sumiram na janela são removidos e a versão postada herda categoria/transferência; agendador sincroniza cartões antes das correntes.
+- **Transferências** (`services/transferencias.py`): pagamento de fatura marcado dos dois lados (crédito no cartão por `operationType`/descrição; débito na corrente por palavras-chave ou pareamento valor ±3 dias com o mesmo pai). Fora de gastos/categorias/IA. Toggle manual no form de transação (`definir_transferencia` limpa a categoria).
+- **Fatura** (`services/fatura.py`): `ciclo_da_fatura` (compra no dia do fechamento → próxima fatura; padrão venc. 10 / fech. venc−7), `projetar_faturas_sync`, `resumo_cartao_sync` (gasto no ciclo, pago antecipado, restante, uso do limite). Cartão manual: pagamentos abatem as faturas ainda não vencidas em ordem (fechada primeiro).
+- **Projeção** (`calcular_projecao(db, conta_ids|int|None, ...)`): caixa consolidado das correntes; cartão entra como saída da fatura no vencimento (fatura aberta da Pluggy + itens/virtuais futuros por ciclo; cartão manual por soma do ciclo).
+- **Dashboard**: todas as contas por padrão + multisseleção agrupada por pai (`conta_ids` repetido; `conta_id` legado aceito). Cards: Saldo atual, **Saldo livre** (saldo − faturas em aberto), Previsão fim do mês, Dias negativos. Painel por cartão. **Gastos por categoria** (ranking com barras + %, competência, sem transferências; clique filtra a lista). Natureza mantida (sem transferências). Nova lista paginada `/api/dashboard/transacoes` (20/pág., filtro `categoria=<id|sem>`). Projeção/calendário consolidados.
+- **Contas** (`/contas`): cards por pai com subcontas; criar pai + 1ª subconta, adicionar subconta (corrente/cartão manual), editar/mover subconta, renomear/excluir pai. Pai vazio é removido automaticamente. Erros de validação voltam 200 com alerta (HTMX).
+- **Ajustes**: selects/listas exibem "Pai › Subconta" (transações, form, importação); chat usa só correntes no saldo e lista faturas em aberto; IA ignora transferências.
+- **Bugs corrigidos**: nenhum pré-existente; teste `test_importar_contas_sem_duplicar` ajustado à nova hierarquia (conta manual vira pai + subconta "Conta corrente").
+- **Revisão de código (antes da PR)**: corrigidos (1) Saldo livre descontava em dobro a fatura que vence hoje (`saldo_livre_sync`); (2) cartão manual entre fechamento e vencimento ignorava a fatura fechada — pagamentos agora abatem as faturas não vencidas em ordem (`_faturas_manuais`) e o painel mostra a fatura fechada até ser quitada; (3) sync de cartão apagava a projetada do usuário conciliada com um pendente — pendentes não conciliam mais (só a versão postada); (4) itens projetados (fixas/variáveis) antes do fechamento eram descartados quando havia `fatura_aberta` — agora somam na fatura atual.
+- **Testes**: 307 passando (novos `test_fatura.py`, `test_transferencias.py`, `test_dashboard.py` + casos em `test_api`, `test_projecao`, `test_sincronizacao`, `test_ollama`).
+- **Débitos**: migração executada só em SQLite (DDL compilado para PostgreSQL, não executado); pareamento de pagamento antecipado é heurístico; sandbox Pluggy pode não trazer `creditData`/`operationType` (fallbacks por descrição/dias padrão); importação OFX/CSV em subconta de cartão não ajusta sinal; gastos/natureza usam o período do dashboard (inclui projetadas futuras); sem autenticação (débito antigo).
 
 ---
 

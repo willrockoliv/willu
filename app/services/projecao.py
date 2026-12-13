@@ -6,6 +6,7 @@ Considera:
 - Recorrentes: parcelas com data de início e total.
 - Variáveis: projeção baseada na média mensal histórica da categoria.
 - Esporádicas: não entram na projeção.
+- Cartões de crédito: as compras não mexem no caixa; as faturas saem no vencimento.
 """
 
 from calendar import monthrange
@@ -17,6 +18,7 @@ from sqlalchemy.orm import selectinload
 
 from app.models.conta import Conta
 from app.models.transacao import Transacao, StatusTransacao
+from app.services.fatura import CartaoInfo, ItemCartao, projetar_faturas_sync
 
 
 def _add_months(data_base: date, n: int) -> date:
@@ -224,83 +226,35 @@ def _calcular_media_mensal(transacoes: list[dict], hoje: date) -> float:
     return sum(valores) / len(valores)
 
 
-async def calcular_projecao(
-    db: AsyncSession,
-    conta_id: int,
-    data_inicio: date,
-    data_fim: date,
-) -> list[dict]:
-    """
-    Retorna lista de dicts {data, saldo, tipo, movimentacao, detalhes}
-    para cada dia no intervalo [data_inicio, data_fim].
-    Inclui transações virtuais de despesas fixas e recorrentes.
-    """
-    hoje = date.today()
-
-    # Buscar saldo inicial da conta
-    result = await db.execute(select(Conta).where(Conta.id == conta_id))
-    conta = result.scalar_one_or_none()
-    if not conta:
-        return []
-
-    saldo_inicial = float(conta.saldo_inicial)
-
-    # Buscar transações com categorias carregadas (eager loading)
-    result = await db.execute(
-        select(Transacao)
-        .options(selectinload(Transacao.categoria))
-        .where(
-            and_(
-                Transacao.conta_id == conta_id,
-                Transacao.data_vencimento <= data_fim,
-            )
-        )
-        .order_by(Transacao.data_vencimento)
+def _transacao_para_dict(t: Transacao) -> dict:
+    d = (
+        t.data_pagamento
+        if t.data_pagamento and t.status == StatusTransacao.EXECUTADA
+        else t.data_vencimento
     )
-    transacoes = result.scalars().all()
+    return {
+        "data": d,
+        "valor": float(t.valor_efetivo),
+        "descricao": t.descricao,
+        "id": t.id,
+        "status": t.status.value,
+        "categoria_id": t.categoria_id,
+        "natureza": t.categoria.natureza.value if t.categoria else None,
+        "parcela_atual": t.parcela_atual,
+        "total_parcelas": t.total_parcelas,
+        "transferencia": bool(t.transferencia),
+        "virtual": False,
+    }
 
-    # Converter para dicts normalizados
-    transacoes_dicts = []
-    for t in transacoes:
-        d = (
-            t.data_pagamento
-            if t.data_pagamento and t.status == StatusTransacao.EXECUTADA
-            else t.data_vencimento
-        )
-        transacoes_dicts.append({
-            "data": d,
-            "valor": float(t.valor_efetivo),
-            "descricao": t.descricao,
-            "id": t.id,
-            "status": t.status.value,
-            "categoria_id": t.categoria_id,
-            "natureza": t.categoria.natureza.value if t.categoria else None,
-            "parcela_atual": t.parcela_atual,
-            "total_parcelas": t.total_parcelas,
-            "virtual": False,
-        })
 
-    # Gerar transações virtuais (fixas + recorrentes)
-    virtuais = _gerar_virtuais(transacoes_dicts, data_fim)
-    for v in virtuais:
-        v.setdefault("id", None)
-        v.setdefault("status", "Projetada")
-
-    # Combinar reais + virtuais
-    todas = transacoes_dicts + virtuais
-
-    # Agrupar por data
+def _serie_diaria(saldo_inicial: float, todas: list[dict], data_inicio: date, data_fim: date, hoje: date) -> list[dict]:
+    """Série {data, saldo, tipo, movimentacao, detalhes} acumulando o saldo dia a dia."""
     transacoes_por_dia: dict[date, list[dict]] = {}
     for t in todas:
         transacoes_por_dia.setdefault(t["data"], []).append(t)
 
-    # Acumular saldo antes do período visível
-    saldo = saldo_inicial
-    for t in todas:
-        if t["data"] < data_inicio:
-            saldo += t["valor"]
+    saldo = saldo_inicial + sum(t["valor"] for t in todas if t["data"] < data_inicio)
 
-    # Gerar série diária
     projecao = []
     dia_atual = data_inicio
     while dia_atual <= data_fim:
@@ -314,21 +268,126 @@ async def calcular_projecao(
                 "valor": t["valor"],
                 "status": t.get("status", "Projetada"),
                 "virtual": t.get("virtual", False),
+                "conta": t.get("conta"),
+                "fatura": t.get("fatura", False),
             })
-
         saldo += movimentacao
-        tipo = "real" if dia_atual <= hoje else "projetado"
-
         projecao.append({
             "data": dia_atual.isoformat(),
             "saldo": round(saldo, 2),
-            "tipo": tipo,
+            "tipo": "real" if dia_atual <= hoje else "projetado",
             "movimentacao": round(movimentacao, 2),
             "detalhes": detalhes,
         })
         dia_atual += timedelta(days=1)
-
     return projecao
+
+
+def movimentos_de_caixa_sync(
+    correntes: list[dict],
+    cartoes: list[tuple[CartaoInfo, list[dict], str]],
+    data_fim: date,
+    hoje: date,
+) -> list[dict]:
+    """
+    Movimentos que afetam o caixa no modelo consolidado:
+    - Conta corrente: transações reais + virtuais (fixas, recorrentes, variáveis), como sempre.
+    - Cartão: compras não mexem no caixa; o que sai é a fatura no vencimento. A fatura aberta
+      (ou a soma do ciclo, em cartões manuais) e os itens futuros (parcelas e virtuais) viram
+      saídas projetadas nos vencimentos.
+    correntes: dicts de transação (com `conta` opcional para exibição).
+    cartoes: [(info do cartão, dicts de transação do cartão, nome para exibição)].
+    """
+    movimentos = list(correntes)
+    for virtual in _gerar_virtuais(correntes, data_fim, hoje=hoje):
+        virtual.setdefault("id", None)
+        virtual.setdefault("status", "Projetada")
+        movimentos.append(virtual)
+
+    for info, transacoes, nome in cartoes:
+        virtuais = _gerar_virtuais([t for t in transacoes if not t.get("transferencia")], data_fim, hoje=hoje)
+        itens = [
+            ItemCartao(t["data"], t["valor"], bool(t.get("transferencia")), bool(t.get("virtual")))
+            for t in transacoes + virtuais
+            if t["data"] <= data_fim
+        ]
+        for saida in projetar_faturas_sync(info, itens, hoje):
+            if saida["data"] > data_fim:
+                continue
+            movimentos.append({
+                "data": saida["data"], "valor": saida["valor"], "descricao": f"Fatura {nome}",
+                "id": None, "status": "Projetada", "virtual": True, "fatura": True, "conta": nome,
+            })
+    return movimentos
+
+
+def _normalizar_ids(conta_ids) -> list[int] | None:
+    if conta_ids is None:
+        return None
+    if isinstance(conta_ids, int):
+        return [conta_ids]
+    return [int(c) for c in conta_ids]
+
+
+async def carregar_contas(db: AsyncSession, conta_ids=None) -> list[Conta]:
+    """Subcontas selecionadas (todas quando conta_ids é None/vazio), com o grupo carregado."""
+    ids = _normalizar_ids(conta_ids)
+    stmt = select(Conta).options(selectinload(Conta.grupo)).order_by(Conta.grupo_id, Conta.id)
+    if ids:
+        stmt = stmt.where(Conta.id.in_(ids))
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def calcular_projecao(
+    db: AsyncSession,
+    conta_ids,
+    data_inicio: date,
+    data_fim: date,
+    hoje: date | None = None,
+) -> list[dict]:
+    """
+    Retorna lista de dicts {data, saldo, tipo, movimentacao, detalhes}
+    para cada dia no intervalo [data_inicio, data_fim], consolidando as contas selecionadas.
+    `conta_ids` aceita um id, uma lista de ids ou None (todas as contas).
+    Saldo = caixa das contas correntes; cartões entram pelas faturas (ver movimentos_de_caixa_sync).
+    """
+    hoje = hoje or date.today()
+    if conta_ids is not None and not _normalizar_ids(conta_ids):
+        return []
+    contas = await carregar_contas(db, conta_ids)
+    if not contas:
+        return []
+
+    result = await db.execute(
+        select(Transacao)
+        .options(selectinload(Transacao.categoria))
+        .where(
+            and_(
+                Transacao.conta_id.in_([c.id for c in contas]),
+                Transacao.data_vencimento <= data_fim,
+            )
+        )
+        .order_by(Transacao.data_vencimento)
+    )
+    por_conta: dict[int, list[dict]] = defaultdict(list)
+    for t in result.scalars().all():
+        por_conta[t.conta_id].append(_transacao_para_dict(t))
+
+    saldo_inicial = 0.0
+    movimentos: list[dict] = []
+    for conta in contas:
+        if conta.is_cartao:
+            movimentos += movimentos_de_caixa_sync(
+                [], [(CartaoInfo.from_conta(conta), por_conta[conta.id], conta.nome_completo)], data_fim, hoje
+            )
+            continue
+        saldo_inicial += float(conta.saldo_inicial or 0)
+        correntes = por_conta[conta.id]
+        for t in correntes:
+            t["conta"] = conta.nome_completo
+        movimentos += movimentos_de_caixa_sync(correntes, [], data_fim, hoje)
+
+    return _serie_diaria(saldo_inicial, movimentos, data_inicio, data_fim, hoje)
 
 
 def calcular_projecao_sync(

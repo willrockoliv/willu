@@ -23,7 +23,7 @@
                     <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Conta</label>
                     <select name="conta_id" required class="w-full sm:w-auto rounded-lg border-gray-300 text-sm">
                         {% for conta in contas %}
-                        <option value="{{ conta.id }}">{{ conta.nome }}</option>
+                        <option value="{{ conta.id }}">{% if conta.is_cartao %}💳 {% endif %}{{ conta.nome_completo }}</option>
                         {% endfor %}
                     </select>
                 </div>

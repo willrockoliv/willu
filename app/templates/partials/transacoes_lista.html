@@ -24,6 +24,11 @@
                     {% if t.descricao_banco %}
                     <br><span class="text-xs text-gray-400 dark:text-gray-500 break-all">{{ t.descricao_banco }}</span>
                     {% endif %}
+                    <div class="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-gray-400 dark:text-gray-500">
+                        <span>{% if t.conta.is_cartao %}💳{% else %}🏦{% endif %} {{ t.conta.nome_completo }}</span>
+                        {% if t.transferencia %}<span class="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300" title="Fora dos gastos e das categorias">↔ Transferência</span>{% endif %}
+                        {% if t.pluggy_pendente %}<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">Pendente</span>{% endif %}
+                    </div>
                     <div class="md:hidden mt-1 flex flex-wrap items-center gap-1 text-xs">
                         {% if t.categoria %}<span class="text-gray-500 dark:text-gray-400">{{ t.categoria.nome }}{% if t.categoria_confianca is not none %} 🤖{% endif %}</span>{% endif %}
                         <span>{% if t.status.value == 'Executada' %}✅{% else %}📋{% endif %}</span>

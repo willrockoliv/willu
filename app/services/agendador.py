@@ -11,13 +11,13 @@ import logging
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import database
 from app.config import get_settings
 from app.models.config_sync import ConfigSync, ModoSync, StatusSync
-from app.models.conta import Conta
+from app.models.conta import Conta, TipoConta
 from app.models.transacao import Transacao
 from app.services import pluggy
 from app.services.classificador_llm import categorizar_transacoes
@@ -162,7 +162,8 @@ async def sincronizar_todas(sessionmaker=None) -> dict:
     async with sessionmaker() as db:
         conta_ids = (await db.execute(
             select(Conta.id).where(Conta.pluggy_account_id.is_not(None), Conta.pluggy_importacao_data.is_not(None))
-            .order_by(Conta.id)
+            # Cartões primeiro: os pagamentos de fatura já marcados ajudam a parear os débitos da corrente
+            .order_by(case((Conta.tipo == TipoConta.CARTAO, 0), else_=1), Conta.id)
         )).scalars().all()
 
     for conta_id in conta_ids:
@@ -234,7 +235,9 @@ async def categorizar_pendentes(sessionmaker=None) -> dict:
     while True:
         async with sessionmaker() as db:
             lote = (await db.execute(
-                select(Transacao).where(Transacao.categoria_id.is_(None), Transacao.id > ultimo_id)
+                select(Transacao).where(
+                    Transacao.categoria_id.is_(None), Transacao.transferencia.is_(False), Transacao.id > ultimo_id,
+                )
                 .order_by(Transacao.id).limit(LOTE_CATEGORIZACAO)
             )).scalars().all()
             if not lote:
