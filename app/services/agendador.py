@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import database
 from app.config import get_settings
 from app.models.config_sync import ConfigSync, ModoSync, StatusSync
-from app.models.conta import Conta, TipoConta
+from app.models.conta import Conta, GrupoConta, TipoConta
 from app.models.transacao import Transacao
 from app.services import pluggy
 from app.services.classificador_llm import categorizar_transacoes
@@ -159,6 +159,8 @@ async def sincronizar_todas(sessionmaker=None) -> dict:
         resumo["motivo"] = "Pluggy não configurada"
         return resumo
 
+    importadas = await _importar_contas_novas(sessionmaker, resumo)
+
     async with sessionmaker() as db:
         conta_ids = (await db.execute(
             select(Conta.id).where(Conta.pluggy_account_id.is_not(None), Conta.pluggy_importacao_data.is_not(None))
@@ -167,6 +169,8 @@ async def sincronizar_todas(sessionmaker=None) -> dict:
         )).scalars().all()
 
     for conta_id in conta_ids:
+        if conta_id in importadas:
+            continue
         async with sessionmaker() as db:
             try:
                 resumo_conta, novas = await pluggy.sincronizar_conta(conta_id, db)
@@ -193,6 +197,57 @@ async def sincronizar_todas(sessionmaker=None) -> dict:
         resumo["sem_categoria"] += categorizacao["sem_categoria"]
         resumo["ia_indisponivel"] = resumo["ia_indisponivel"] or categorizacao["ia_indisponivel"]
     return resumo
+
+
+async def _importar_contas_novas(sessionmaker, resumo: dict) -> set[int]:
+    """
+    Descobre contas/cartões novos nos bancos já conectados (ex.: cartão de um banco conectado antes do
+    suporte a cartões) e faz a importação inicial deles. Devolve os ids importados nesta execução.
+    """
+    async with sessionmaker() as db:
+        itens = (await db.execute(
+            select(GrupoConta.pluggy_item_id).where(GrupoConta.pluggy_item_id.is_not(None)).order_by(GrupoConta.id)
+        )).scalars().all()
+
+    novas: list[int] = []
+    for item_id in itens:
+        async with sessionmaker() as db:
+            try:
+                descoberta = await pluggy.importar_contas(item_id, db)
+                await db.commit()
+            except pluggy.PluggyError as exc:
+                await db.rollback()
+                logger.warning("Falha ao buscar contas novas do item %s: %r", item_id, exc)
+                continue
+        novas.extend(descoberta.get("conta_ids", []))
+    if not novas:
+        return set()
+
+    async with sessionmaker() as db:
+        contas = (await db.execute(
+            select(Conta).where(Conta.id.in_(novas))
+            .order_by(case((Conta.tipo == TipoConta.CARTAO, 0), else_=1), Conta.id)
+        )).scalars().all()
+        alvos = [(c.id, c.nome) for c in contas]
+
+    importadas = set()
+    for conta_id, nome in alvos:
+        async with sessionmaker() as db:
+            try:
+                resultado = await pluggy.importar_transacoes_demo(conta_id, db)
+                await db.commit()
+            except (pluggy.PluggyError, pluggy.PluggyImportConflict, pluggy.PluggyAccountNotFound) as exc:
+                await db.rollback()
+                logger.warning("Falha na importação inicial da conta %s: %r", conta_id, exc)
+                resumo["erros"] += 1
+                resumo["contas"].append({"conta_id": conta_id, "conta": nome,
+                                         "erro": str(exc) or "Falha na importação inicial; use Importar transações"})
+                continue
+        importadas.add(conta_id)
+        resumo["contas"].append({"conta_id": conta_id, "conta": nome, "importacao_inicial": True,
+                                 "importadas": resultado.get("importadas", 0)})
+    resumo["contas_novas"] = len(alvos)
+    return importadas
 
 
 def _status(resumo: dict) -> StatusSync:

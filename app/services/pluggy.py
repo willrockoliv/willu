@@ -209,20 +209,48 @@ async def importar_contas(item_id: str, db: AsyncSession) -> dict[str, int]:
     }
     primeira = next(iter(contas.values()))
     grupo = await _grupo_do_item(db, item_id, nome_grupo or primeira[0], list(existentes.values()))
+    novas: list[Conta] = []
+    vinculadas = 0
     for account_id, (name, balance, tipo, extras) in contas.items():
         conta = existentes.get(account_id)
         if conta is None:
-            db.add(Conta(
-                nome=name, grupo_id=grupo.id, tipo=tipo,
-                saldo_inicial=balance if tipo == TipoConta.CORRENTE else Decimal("0"),
-                pluggy_account_id=account_id, **extras,
-            ))
+            saldo_inicial = balance if tipo == TipoConta.CORRENTE else Decimal("0")
+            conta = await _subconta_manual(db, grupo.id, tipo)
+            if conta is not None:
+                # Subconta cadastrada à mão no banco conectado: passa a ser a da Pluggy (mantém o nome)
+                conta.pluggy_account_id = account_id
+                conta.saldo_inicial = saldo_inicial
+                vinculadas += 1
+            else:
+                conta = Conta(nome=name, grupo_id=grupo.id, tipo=tipo, saldo_inicial=saldo_inicial,
+                              pluggy_account_id=account_id)
+                db.add(conta)
+            for chave, valor in extras.items():
+                setattr(conta, chave, valor)
+            await db.flush()
+            novas.append(conta)
             continue
         await vincular_item(db, conta, item_id)
         for chave, valor in extras.items():
             setattr(conta, chave, valor)
     await db.flush()
-    return {"importadas": len(contas) - len(existentes), "existentes": len(existentes), "ignoradas": ignoradas}
+    resumo = {"importadas": len(novas), "existentes": len(existentes), "ignoradas": ignoradas,
+              "conta_ids": [c.id for c in novas]}
+    if vinculadas:
+        resumo["vinculadas"] = vinculadas
+    return resumo
+
+
+async def _subconta_manual(db: AsyncSession, grupo_id: int, tipo: TipoConta) -> Conta | None:
+    """Subconta do grupo, do mesmo tipo, sem vínculo Pluggy e sem lançamentos (a mais antiga)."""
+    return (await db.execute(
+        select(Conta).where(
+            Conta.grupo_id == grupo_id,
+            Conta.tipo == tipo,
+            Conta.pluggy_account_id.is_(None),
+            ~select(Transacao.id).where(Transacao.conta_id == Conta.id).exists(),
+        ).order_by(Conta.id).limit(1)
+    )).scalar_one_or_none()
 
 
 def _valor_monetario(valor) -> Decimal:

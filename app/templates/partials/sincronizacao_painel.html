@@ -94,6 +94,7 @@
                 {% else %}
                 {{ resumo.novas }} nova(s), {{ resumo.conciliadas }} conciliada(s), {{ resumo.categorizadas }} categorizada(s) pela IA
                 {% if resumo.sem_categoria %}, {{ resumo.sem_categoria }} sem categoria{% endif %}
+                {% if resumo.contas_novas %}, {{ resumo.contas_novas }} conta(s)/cartão(ões) novo(s) do banco conectado{% endif %}
                 {% if resumo.erros %}, {{ resumo.erros }} conta(s) com erro{% endif %}
                 {% if resumo.ia_indisponivel %} — IA indisponível{% endif %}
                 {% endif %}
@@ -106,7 +107,8 @@
     <ul class="text-xs text-gray-500 dark:text-gray-400 space-y-0.5">
         {% for item in resumo.contas %}
         <li>
-            {% if item.erro %}⚠️ Conta #{{ item.conta_id }}: {{ item.erro }}
+            {% if item.erro %}⚠️ {{ item.conta or ('Conta #' ~ item.conta_id) }}: {{ item.erro }}
+            {% elif item.importacao_inicial %}{{ item.conta }}: importação inicial, {{ item.importadas }} transação(ões) — use “Categorizar pendentes” para classificá-las
             {% else %}{{ item.conta }}: {{ item.novas }} nova(s), {{ item.conciliadas }} conciliada(s){% endif %}
         </li>
         {% endfor %}

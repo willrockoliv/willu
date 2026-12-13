@@ -77,6 +77,13 @@ def _mock_http(monkeypatch, transacoes: dict, saldos: dict, escolha=None, falhar
                 "type": "choice", "choice": alvo, "probabilities": {alvo: 0.9}, "confidence": 0.9}}})
         if caminho == "/auth":
             return httpx.Response(200, json={"apiKey": "test-api-key"})
+        if caminho == f"/items/{ITEM}":
+            return httpx.Response(200, json={"status": "UPDATED", "executionStatus": "SUCCESS",
+                                              "lastUpdatedAt": "2026-01-01T00:00:00Z", "connector": {"name": "Banco"}})
+        if caminho == "/accounts":
+            return httpx.Response(200, json={"totalPages": 1, "results": [
+                {"id": a, "name": a, "type": "BANK", "currencyCode": "BRL", "balance": v} for a, v in saldos.items()
+            ]})
         if caminho.startswith("/accounts/"):
             account = caminho.rsplit("/", 1)[1]
             if account in falhar:
@@ -403,6 +410,11 @@ def _mock_cartao(monkeypatch, transacoes: dict, saldos: dict, account_extra: dic
         if caminho == f"/items/{ITEM}":
             return httpx.Response(200, json={"status": "UPDATED", "executionStatus": "SUCCESS",
                                               "lastUpdatedAt": "2026-01-01T00:00:00Z", "connector": {"name": "Nubank"}})
+        if caminho == "/accounts":
+            contas = [{"id": a, "name": "Cartão Nubank" if a == CARTAO else a, "currencyCode": "BRL", "balance": v,
+                       **({"type": "CREDIT", "subtype": "CREDIT_CARD", **(account_extra or {})} if a == CARTAO
+                          else {"type": "BANK"})} for a, v in saldos.items()]
+            return httpx.Response(200, json={"totalPages": 1, "results": contas})
         if caminho.startswith("/accounts/"):
             account = caminho.rsplit("/", 1)[1]
             dados = {"id": account, "itemId": ITEM, "currencyCode": "BRL", "balance": saldos[account],
@@ -540,3 +552,36 @@ class TestCartaoPluggy:
             assert [(t.descricao, t.pluggy_transaction_id, t.status, t.pluggy_pendente) for t in ts] == [
                 ("Streaming", "posted-1", StatusTransacao.EXECUTADA, False)
             ]
+
+    async def test_sync_descobre_cartao_novo_e_vincula_subconta_manual(self, client, monkeypatch, pluggy_on):
+        from app.models.conta import GrupoConta, TipoConta
+
+        hoje = date.today()
+        async with async_session_test() as db:
+            grupo = GrupoConta(nome="Nubank", pluggy_item_id=ITEM)
+            db.add(grupo)
+            await db.flush()
+            corrente = Conta(nome="Nubank", grupo_id=grupo.id, saldo_inicial=0, pluggy_account_id=CONTA_A,
+                             pluggy_importacao_data=hoje - timedelta(days=1))
+            manual = Conta(nome="Cartão de crédito", grupo_id=grupo.id, tipo=TipoConta.CARTAO, saldo_inicial=0,
+                           dia_fechamento=2, dia_vencimento=9)
+            db.add_all([corrente, manual])
+            await db.commit()
+            manual_id = manual.id
+
+        _mock_cartao(monkeypatch, {CARTAO: [_txn_cartao("c-1", 120, hoje - timedelta(days=3), descricao="MERCADO")]},
+                     {CONTA_A: 0, CARTAO: 120}, {"creditData": {"creditLimit": 1000}})
+        resumo = await agendador.sincronizar_todas(async_session_test)
+
+        assert resumo["erros"] == 0 and resumo["contas_novas"] == 1
+        assert resumo["contas"][0] == {"conta_id": manual_id, "conta": "Cartão de crédito",
+                                       "importacao_inicial": True, "importadas": 1}
+        assert [c["conta_id"] for c in resumo["contas"]].count(manual_id) == 1
+        async with async_session_test() as db:
+            contas = (await db.execute(select(Conta))).scalars().all()
+            assert len(contas) == 2
+            cartao = await db.get(Conta, manual_id)
+            assert (cartao.pluggy_account_id, cartao.nome, cartao.dia_fechamento) == (CARTAO, "Cartão de crédito", 2)
+            assert cartao.pluggy_importacao_data is not None and cartao.limite == Decimal("1000.00")
+            ts = (await db.execute(select(Transacao).where(Transacao.conta_id == manual_id))).scalars().all()
+            assert [(t.descricao, t.valor_previsto) for t in ts] == [("MERCADO", Decimal("-120.00"))]
