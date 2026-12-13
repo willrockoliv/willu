@@ -1,4 +1,5 @@
 import json
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
@@ -47,6 +48,26 @@ async def _painel(
     )
 
 
+def _periodo(form) -> tuple[date | None, date | None]:
+    """Converte o período do formulário em (início, fim) inclusivos; levanta ValueError se inválido."""
+    hoje = date.today()
+    preset = form.get("periodo") or "tudo"
+    if preset == "mes_atual":
+        return hoje.replace(day=1), None
+    if preset == "mes_anterior":
+        fim = hoje.replace(day=1) - timedelta(days=1)
+        return fim.replace(day=1), fim
+    if preset in ("30d", "90d", "365d"):
+        return hoje - timedelta(days=int(preset[:-1])), None
+    if preset == "personalizado":
+        inicio = date.fromisoformat(form["data_inicio"]) if form.get("data_inicio") else None
+        fim = date.fromisoformat(form["data_fim"]) if form.get("data_fim") else None
+        if inicio and fim and inicio > fim:
+            raise ValueError("a data inicial não pode ser maior que a final.")
+        return inicio, fim
+    return None, None
+
+
 @router.get("/painel", response_class=HTMLResponse)
 async def painel(request: Request, db: AsyncSession = Depends(get_db)):
     headers = None
@@ -91,7 +112,11 @@ async def executar(request: Request, db: AsyncSession = Depends(get_db)):
 async def categorizar(request: Request, db: AsyncSession = Depends(get_db)):
     if not ollama.habilitado():
         return await _painel(request, db, erro="IA desabilitada (defina OLLAMA_ENABLED=true).")
-    if agendador.iniciar_em_background("categorizacao") is None:
+    try:
+        inicio, fim = _periodo(await request.form())
+    except ValueError as exc:
+        return await _painel(request, db, erro=f"Período inválido: {exc}")
+    if agendador.iniciar_em_background("categorizacao", data_inicio=inicio, data_fim=fim) is None:
         return await _painel(request, db, erro="Já existe uma sincronização ou categorização em andamento.")
     return await _painel(request, db, mensagem="Categorização iniciada.")
 
@@ -100,7 +125,11 @@ async def categorizar(request: Request, db: AsyncSession = Depends(get_db)):
 async def reclassificar(request: Request, db: AsyncSession = Depends(get_db)):
     if not ollama.habilitado():
         return await _painel(request, db, erro="IA desabilitada (defina OLLAMA_ENABLED=true).")
-    if agendador.iniciar_em_background("reclassificacao") is None:
+    try:
+        inicio, fim = _periodo(await request.form())
+    except ValueError as exc:
+        return await _painel(request, db, erro=f"Período inválido: {exc}")
+    if agendador.iniciar_em_background("reclassificacao", data_inicio=inicio, data_fim=fim) is None:
         return await _painel(request, db, erro="Já existe uma sincronização ou categorização em andamento.")
     return await _painel(
         request, db, mensagem="Reclassificação iniciada: refazendo as categorias da IA com base nas suas manuais."

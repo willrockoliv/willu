@@ -26,19 +26,19 @@
         <!-- Ano + Meses -->
         <div>
             <div class="flex items-center gap-2 mb-2">
-                <a href="{{ request.scope.root_path }}/transacoes/?mes={{ mes }}&ano={{ ano - 1 }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}"
+                <a href="{{ request.scope.root_path }}/transacoes/?mes={{ mes }}&ano={{ ano - 1 }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}{% if natureza_filtro %}&natureza={{ natureza_filtro }}{% endif %}{% if categoria_filtro %}&categoria={{ categoria_filtro }}{% endif %}"
                    class="p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-400 dark:text-gray-500">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
                 </a>
                 <span class="text-sm font-semibold text-gray-700 dark:text-gray-200 min-w-[3rem] text-center">{{ ano }}</span>
-                <a href="{{ request.scope.root_path }}/transacoes/?mes={{ mes }}&ano={{ ano + 1 }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}"
+                <a href="{{ request.scope.root_path }}/transacoes/?mes={{ mes }}&ano={{ ano + 1 }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}{% if natureza_filtro %}&natureza={{ natureza_filtro }}{% endif %}{% if categoria_filtro %}&categoria={{ categoria_filtro }}{% endif %}"
                    class="p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-400 dark:text-gray-500">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
                 </a>
             </div>
             <div class="flex flex-wrap gap-1">
                 {% for m in range(1, 13) %}
-                <a href="{{ request.scope.root_path }}/transacoes/?mes={{ m }}&ano={{ ano }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}{% if natureza_filtro %}&natureza={{ natureza_filtro }}{% endif %}"
+                <a href="{{ request.scope.root_path }}/transacoes/?mes={{ m }}&ano={{ ano }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}{% if natureza_filtro %}&natureza={{ natureza_filtro }}{% endif %}{% if categoria_filtro %}&categoria={{ categoria_filtro }}{% endif %}"
                    class="px-3 py-1.5 text-xs font-medium rounded-lg transition-colors
                           {% if m == mes %}bg-primary-600 text-white{% else %}bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600{% endif %}">
                     {{ ['', 'Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'][m] }}
@@ -50,13 +50,13 @@
         <div>
             <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Conta</label>
             <div class="flex flex-wrap gap-1">
-                <a href="{{ request.scope.root_path }}/transacoes/?mes={{ mes }}&ano={{ ano }}{% if natureza_filtro %}&natureza={{ natureza_filtro }}{% endif %}"
+                <a href="{{ request.scope.root_path }}/transacoes/?mes={{ mes }}&ano={{ ano }}{% if natureza_filtro %}&natureza={{ natureza_filtro }}{% endif %}{% if categoria_filtro %}&categoria={{ categoria_filtro }}{% endif %}"
                    class="px-3 py-1.5 text-xs font-medium rounded-lg transition-colors
                           {% if not conta_id %}bg-primary-600 text-white{% else %}bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600{% endif %}">
                     Todas
                 </a>
                 {% for conta in contas %}
-                <a href="{{ request.scope.root_path }}/transacoes/?mes={{ mes }}&ano={{ ano }}&conta_id={{ conta.id }}{% if natureza_filtro %}&natureza={{ natureza_filtro }}{% endif %}"
+                <a href="{{ request.scope.root_path }}/transacoes/?mes={{ mes }}&ano={{ ano }}&conta_id={{ conta.id }}{% if natureza_filtro %}&natureza={{ natureza_filtro }}{% endif %}{% if categoria_filtro %}&categoria={{ categoria_filtro }}{% endif %}"
                    class="px-3 py-1.5 text-xs font-medium rounded-lg transition-colors
                           {% if conta.id == conta_id %}bg-primary-600 text-white{% else %}bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600{% endif %}">
                     {% if conta.is_cartao %}💳 {% endif %}{{ conta.nome_completo }}
@@ -68,13 +68,13 @@
         <div>
             <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Natureza</label>
             <div class="flex flex-wrap gap-1">
-                <a href="{{ request.scope.root_path }}/transacoes/?mes={{ mes }}&ano={{ ano }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}"
+                <a href="{{ request.scope.root_path }}/transacoes/?mes={{ mes }}&ano={{ ano }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}{% if categoria_filtro %}&categoria={{ categoria_filtro }}{% endif %}"
                    class="px-3 py-1.5 text-xs font-medium rounded-lg transition-colors
                           {% if not natureza_filtro %}bg-primary-600 text-white{% else %}bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600{% endif %}">
                     Todas
                 </a>
                 {% for nat in naturezas %}
-                <a href="{{ request.scope.root_path }}/transacoes/?mes={{ mes }}&ano={{ ano }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}&natureza={{ nat }}"
+                <a href="{{ request.scope.root_path }}/transacoes/?mes={{ mes }}&ano={{ ano }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}&natureza={{ nat }}{% if categoria_filtro %}&categoria={{ categoria_filtro }}{% endif %}"
                    class="px-3 py-1.5 text-xs font-medium rounded-lg transition-colors
                           {% if natureza_filtro == nat %}bg-primary-600 text-white{% else %}bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600{% endif %}">
                     {{ nat }}
@@ -82,12 +82,26 @@
                 {% endfor %}
             </div>
         </div>
+        <!-- Categoria -->
+        <div>
+            <label for="filtro-categoria" class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Categoria</label>
+            <select id="filtro-categoria"
+                onchange="window.location = this.value"
+                class="rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white px-3 py-1.5 text-xs">
+                {% set base = request.scope.root_path ~ '/transacoes/?mes=' ~ mes ~ '&ano=' ~ ano ~ ('&conta_id=' ~ conta_id if conta_id else '') ~ ('&natureza=' ~ natureza_filtro if natureza_filtro else '') %}
+                <option value="{{ base }}" {% if not categoria_filtro %}selected{% endif %}>Todas</option>
+                <option value="{{ base }}&categoria=sem" {% if categoria_filtro == 'sem' %}selected{% endif %}>Sem categoria</option>
+                {% for cat in categorias %}
+                <option value="{{ base }}&categoria={{ cat.id }}" {% if categoria_filtro == cat.id|string %}selected{% endif %}>{{ cat.nome }} ({{ cat.natureza.value if cat.natureza.value is defined else cat.natureza }})</option>
+                {% endfor %}
+            </select>
+        </div>
     </div>
 
     <!-- Lista de Transações -->
     <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700" id="transacoes-lista"
         hx-trigger="transacaoCriada from:body, transacaoAtualizada from:body, transacaoDeletada from:body"
-        hx-get="{{ request.scope.root_path }}/transacoes/lista?mes={{ mes }}&ano={{ ano }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}{% if natureza_filtro %}&natureza={{ natureza_filtro }}{% endif %}"
+        hx-get="{{ request.scope.root_path }}/transacoes/lista?mes={{ mes }}&ano={{ ano }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}{% if natureza_filtro %}&natureza={{ natureza_filtro }}{% endif %}{% if categoria_filtro %}&categoria={{ categoria_filtro }}{% endif %}"
         hx-swap="innerHTML"
     >
         {% include "partials/transacoes_lista.html" %}

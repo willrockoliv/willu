@@ -8,7 +8,7 @@ Sincronização periódica com a Pluggy + categorização por IA.
 import asyncio
 import json
 import logging
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from functools import partial
 from zoneinfo import ZoneInfo
 
@@ -314,21 +314,33 @@ def progresso_atual() -> dict | None:
     return resumo_progresso_sync(progresso_categorizacao, _agora())
 
 
-async def categorizar_pendentes(sessionmaker=None, reclassificar: bool = False) -> dict:
+async def categorizar_pendentes(
+    sessionmaker=None, reclassificar: bool = False, data_inicio: date | None = None, data_fim: date | None = None,
+) -> dict:
     """
     Categoriza via IA todas as transações sem categoria (em lotes, persistindo o progresso).
     `reclassificar`: refaz também as que a IA já categorizou — só as categorizadas manualmente ficam intactas.
+    `data_inicio`/`data_fim` (inclusivos, opcionais): restringem pela data de vencimento.
     """
     global ultima_categorizacao, progresso_categorizacao, _cancelar_categorizacao
     sessionmaker = sessionmaker or database.async_session
     resumo = {"categorizadas": 0, "sem_categoria": 0, "ia_indisponivel": False}
     if reclassificar:
         resumo["reclassificacao"] = True
+    if data_inicio or data_fim:
+        resumo["periodo"] = {
+            "inicio": data_inicio.isoformat() if data_inicio else None,
+            "fim": data_fim.isoformat() if data_fim else None,
+        }
     sem_categoria_manual = (
         or_(Transacao.categoria_id.is_(None), Transacao.categoria_confianca.is_not(None))
         if reclassificar else Transacao.categoria_id.is_(None)
     )
     pendente = (sem_categoria_manual, Transacao.transferencia.is_(False))
+    if data_inicio:
+        pendente += (Transacao.data_vencimento >= data_inicio,)
+    if data_fim:
+        pendente += (Transacao.data_vencimento <= data_fim,)
     async with sessionmaker() as db:
         total = (await db.execute(select(func.count(Transacao.id)).where(*pendente))).scalar_one()
     progresso = {"total": total, "processadas": 0, "categorizadas": 0, "sem_categoria": 0, "iniciado_em": _agora(),
@@ -383,18 +395,24 @@ async def _executar_marcado(tipo: str, funcao, sessionmaker):
         _rodando = None
 
 
-def iniciar_em_background(tipo: str, sessionmaker=None) -> asyncio.Task | None:
+def iniciar_em_background(
+    tipo: str, sessionmaker=None, data_inicio: date | None = None, data_fim: date | None = None,
+) -> asyncio.Task | None:
     """
     tipo: 'sync' | 'categorizacao' | 'reclassificacao' (roda como 'categorizacao', refazendo o que a IA já
-    categorizou). Retorna None se já houver uma tarefa em andamento.
+    categorizou). `data_inicio`/`data_fim` só valem para categorização/reclassificação.
+    Retorna None se já houver uma tarefa em andamento.
     """
     global _rodando
     if _rodando:
         return None
+    periodo = {k: v for k, v in (("data_inicio", data_inicio), ("data_fim", data_fim)) if v}
     if tipo == "reclassificacao":
-        funcao, tipo = partial(categorizar_pendentes, reclassificar=True), "categorizacao"
+        funcao, tipo = partial(categorizar_pendentes, reclassificar=True, **periodo), "categorizacao"
+    elif tipo == "sync":
+        funcao = executar_sync
     else:
-        funcao = executar_sync if tipo == "sync" else categorizar_pendentes
+        funcao = partial(categorizar_pendentes, **periodo)
     _rodando = tipo
     tarefa = asyncio.create_task(_executar_marcado(tipo, funcao, sessionmaker))
     _tarefas.add(tarefa)

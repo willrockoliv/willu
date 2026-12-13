@@ -267,6 +267,29 @@ class TestSincronizacaoPluggy:
             assert (aluguel.categoria_id, aluguel.categoria_confianca) == (moradia_id, None)
 
 
+    async def test_categorizar_pendentes_respeita_periodo(self, client, monkeypatch, ollama_on):
+        conta_id, _, _, transporte_id = await _cenario()
+        hoje = date.today()
+        async with async_session_test() as db:
+            db.add_all([
+                Transacao(conta_id=conta_id, descricao="VELHA", valor_previsto=-30,
+                          data_vencimento=hoje - timedelta(days=60), status=StatusTransacao.EXECUTADA),
+                Transacao(conta_id=conta_id, descricao="RECENTE", valor_previsto=-30,
+                          data_vencimento=hoje, status=StatusTransacao.EXECUTADA),
+            ])
+            await db.commit()
+        _mock_http(monkeypatch, {}, {}, escolha=f"c{transporte_id}")
+
+        resumo = await agendador.categorizar_pendentes(
+            async_session_test, data_inicio=hoje - timedelta(days=10), data_fim=hoje
+        )
+
+        assert resumo["categorizadas"] == 2  # "Antiga" (6 dias) e RECENTE; VELHA fica de fora
+        assert resumo["periodo"] == {"inicio": (hoje - timedelta(days=10)).isoformat(), "fim": hoje.isoformat()}
+        async with async_session_test() as db:
+            velha = (await db.execute(select(Transacao).where(Transacao.descricao == "VELHA"))).scalar_one()
+            assert velha.categoria_id is None
+
     async def test_reclassificar_refaz_so_as_da_ia(self, client, monkeypatch, ollama_on):
         conta_id, _, moradia_id, transporte_id = await _cenario()
         async with async_session_test() as db:
@@ -493,6 +516,30 @@ class TestRotasSincronizacao:
         assert 'hx-trigger="every 2s"' in response.text
         await asyncio.gather(*agendador._tarefas)
         assert chamadas == [(True, "categorizacao")]
+
+    async def test_categorizar_com_periodo(self, client, monkeypatch, ollama_on):
+        chamadas = []
+
+        async def falso(sessionmaker=None, data_inicio=None, data_fim=None):
+            chamadas.append((data_inicio, data_fim))
+            return {}
+
+        monkeypatch.setattr(agendador, "categorizar_pendentes", falso)
+        response = await client.post(
+            "/sincronizacao/categorizar",
+            data={"periodo": "personalizado", "data_inicio": "2025-01-01", "data_fim": "2025-01-31"},
+        )
+        assert "Categorização iniciada" in response.text
+        await asyncio.gather(*agendador._tarefas)
+        assert chamadas == [(date(2025, 1, 1), date(2025, 1, 31))]
+
+    async def test_categorizar_periodo_invalido(self, client, ollama_on):
+        response = await client.post(
+            "/sincronizacao/categorizar",
+            data={"periodo": "personalizado", "data_inicio": "2025-02-01", "data_fim": "2025-01-01"},
+        )
+        assert "Período inválido" in response.text
+        assert agendador.em_andamento() is None
 
     async def test_reclassificar_sem_ia(self, client):
         assert "IA desabilitada" in (await client.post("/sincronizacao/reclassificar")).text
