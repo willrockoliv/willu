@@ -1,6 +1,6 @@
 <!-- Painel de sincronização automática Pluggy + categorização por IA -->
 <div id="sincronizacao-painel"
-    {% if rodando %}hx-get="{{ request.scope.root_path }}/sincronizacao/painel?acompanhando=1" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}
+    {% if rodando %}hx-get="{{ request.scope.root_path }}/sincronizacao/painel?acompanhando=1" hx-trigger="every {{ '2s' if rodando == 'categorizacao' else '5s' }}" hx-swap="outerHTML"{% endif %}
     class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5 space-y-4">
     <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -18,10 +18,16 @@
                 Sincronizar agora
             </button>
             <button type="button" hx-post="{{ request.scope.root_path }}/sincronizacao/categorizar"
-                hx-target="#sincronizacao-painel" hx-swap="outerHTML"
+                hx-target="#sincronizacao-painel" hx-swap="outerHTML" hx-disabled-elt="this"
                 {% if rodando or not ia_habilitada %}disabled{% endif %}
-                class="px-3 py-2 border border-primary-600 text-primary-700 dark:text-primary-300 hover:bg-primary-50 dark:hover:bg-gray-700 disabled:opacity-50 text-sm font-medium rounded-lg transition-colors">
-                🤖 Categorizar pendentes
+                class="group inline-flex items-center gap-2 px-3 py-2 border border-primary-600 text-primary-700 dark:text-primary-300 hover:bg-primary-50 dark:hover:bg-gray-700 disabled:opacity-50 text-sm font-medium rounded-lg transition-colors">
+                {% if rodando == 'categorizacao' %}
+                <span class="h-4 w-4 rounded-full border-2 border-current border-t-transparent animate-spin" aria-hidden="true"></span>
+                Categorizando…
+                {% else %}
+                <span class="hidden group-[.htmx-request]:inline-block h-4 w-4 rounded-full border-2 border-current border-t-transparent animate-spin" aria-hidden="true"></span>
+                <span class="group-[.htmx-request]:hidden">🤖</span> Categorizar pendentes
+                {% endif %}
             </button>
         </div>
     </div>
@@ -31,7 +37,24 @@
     {% if not pluggy_configurada %}<p class="text-xs text-amber-700 dark:text-amber-400">Pluggy não configurada no servidor: a sincronização será ignorada.</p>{% endif %}
     {% if not ia_habilitada %}<p class="text-xs text-amber-700 dark:text-amber-400">IA desabilitada: transações novas ficarão sem categoria.</p>{% endif %}
 
-    {% if rodando %}
+    {% if rodando == 'categorizacao' and progresso %}
+    <div class="space-y-2" data-progresso-categorizacao>
+        <div class="flex flex-wrap items-baseline justify-between gap-2 text-sm text-gray-700 dark:text-gray-300" role="status" aria-live="polite">
+            <span>🤖 Categorizando com IA: <strong>{{ progresso.processadas }}</strong> de <strong>{{ progresso.total }}</strong> transação(ões)</span>
+            <span class="font-semibold tabular-nums">{{ progresso.percentual }}%</span>
+        </div>
+        <div class="h-2.5 w-full rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden"
+            role="progressbar" aria-label="Progresso da categorização"
+            aria-valuemin="0" aria-valuemax="{{ progresso.total }}" aria-valuenow="{{ progresso.processadas }}">
+            <div class="h-full rounded-full bg-primary-600 transition-all duration-700 {% if progresso.processadas == 0 %}animate-pulse{% endif %}"
+                style="width: {{ [progresso.percentual, 3] | max if progresso.total else 100 }}%"></div>
+        </div>
+        <p class="text-xs text-gray-500 dark:text-gray-400">
+            ✅ {{ progresso.categorizadas }} categorizada(s) · ❔ {{ progresso.sem_categoria }} sem categoria (baixa confiança)
+            {% if progresso.eta %} · ⏱️ ~{{ progresso.eta }} restante(s){% elif progresso.processadas == 0 and progresso.total %} · aguardando a primeira resposta da IA…{% endif %}
+        </p>
+    </div>
+    {% elif rodando %}
     <p class="text-sm text-gray-700 dark:text-gray-300" role="status" aria-live="polite">
         ⏳ {% if rodando == 'sync' %}Sincronizando transações...{% else %}Categorizando transações pendentes...{% endif %}
     </p>

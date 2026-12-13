@@ -11,7 +11,7 @@ import logging
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import database
@@ -31,6 +31,8 @@ LOTE_CATEGORIZACAO = 25
 _rodando: str | None = None
 _tarefas: set[asyncio.Task] = set()
 ultima_categorizacao: dict | None = None
+# Progresso da categorização em andamento: {total, processadas, categorizadas, sem_categoria, iniciado_em}
+progresso_categorizacao: dict | None = None
 
 
 class ConfigInvalida(ValueError):
@@ -281,30 +283,60 @@ async def executar_sync(sessionmaker=None) -> dict:
     return resumo
 
 
+def resumo_progresso_sync(progresso: dict | None, agora: datetime) -> dict | None:
+    """Percentual e tempo restante estimado (pela média por transação até agora) para exibir na tela."""
+    if not progresso:
+        return None
+    total, feitas = progresso["total"], progresso["processadas"]
+    restantes = max(total - feitas, 0)
+    percentual = 100 if total == 0 else min(round(feitas / total * 100), 100)
+    eta = None
+    if feitas and restantes:
+        decorrido = (agora - progresso["iniciado_em"]).total_seconds()
+        segundos = round(decorrido / feitas * restantes)
+        eta = f"{segundos // 60} min {segundos % 60:02d} s" if segundos >= 60 else f"{segundos} s"
+    return {**progresso, "restantes": restantes, "percentual": percentual, "eta": eta}
+
+
+def progresso_atual() -> dict | None:
+    return resumo_progresso_sync(progresso_categorizacao, _agora())
+
+
 async def categorizar_pendentes(sessionmaker=None) -> dict:
     """Categoriza via IA todas as transações sem categoria (em lotes, persistindo o progresso)."""
-    global ultima_categorizacao
+    global ultima_categorizacao, progresso_categorizacao
     sessionmaker = sessionmaker or database.async_session
     resumo = {"categorizadas": 0, "sem_categoria": 0, "ia_indisponivel": False}
+    pendente = (Transacao.categoria_id.is_(None), Transacao.transferencia.is_(False))
+    async with sessionmaker() as db:
+        total = (await db.execute(select(func.count(Transacao.id)).where(*pendente))).scalar_one()
+    progresso = {"total": total, "processadas": 0, "categorizadas": 0, "sem_categoria": 0, "iniciado_em": _agora()}
+    progresso_categorizacao = progresso
+
+    def ao_processar(categorizada: bool) -> None:
+        progresso["processadas"] += 1
+        progresso["categorizadas" if categorizada else "sem_categoria"] += 1
+
     ultimo_id = 0
-    while True:
-        async with sessionmaker() as db:
-            lote = (await db.execute(
-                select(Transacao).where(
-                    Transacao.categoria_id.is_(None), Transacao.transferencia.is_(False), Transacao.id > ultimo_id,
-                )
-                .order_by(Transacao.id).limit(LOTE_CATEGORIZACAO)
-            )).scalars().all()
-            if not lote:
+    try:
+        while True:
+            async with sessionmaker() as db:
+                lote = (await db.execute(
+                    select(Transacao).where(*pendente, Transacao.id > ultimo_id)
+                    .order_by(Transacao.id).limit(LOTE_CATEGORIZACAO)
+                )).scalars().all()
+                if not lote:
+                    break
+                ultimo_id = lote[-1].id
+                parcial = await categorizar_transacoes(db, [(t, None) for t in lote], ao_processar=ao_processar)
+                await db.commit()
+            resumo["categorizadas"] += parcial["categorizadas"]
+            resumo["sem_categoria"] += parcial["sem_categoria"]
+            if parcial["ia_indisponivel"]:
+                resumo["ia_indisponivel"] = True
                 break
-            ultimo_id = lote[-1].id
-            parcial = await categorizar_transacoes(db, [(t, None) for t in lote])
-            await db.commit()
-        resumo["categorizadas"] += parcial["categorizadas"]
-        resumo["sem_categoria"] += parcial["sem_categoria"]
-        if parcial["ia_indisponivel"]:
-            resumo["ia_indisponivel"] = True
-            break
+    finally:
+        progresso_categorizacao = None
     resumo["concluido_em"] = _agora().isoformat()
     ultima_categorizacao = resumo
     return resumo

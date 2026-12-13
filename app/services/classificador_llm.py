@@ -5,6 +5,7 @@ A categoria só é aceita se a probabilidade da opção escolhida atingir OLLAMA
 """
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -181,10 +182,12 @@ async def categorizar_transacoes(
     db: AsyncSession,
     itens: list[tuple[Transacao, str | None]],
     transport: httpx.AsyncBaseTransport | None = None,
+    ao_processar: Callable[[bool], None] | None = None,
 ) -> dict:
     """
     Categoriza transações (sem categoria) via IA. itens: [(transacao, categoria_do_banco)].
     Grava categoria_id + categoria_confianca; abaixo do limiar a transação fica sem categoria.
+    `ao_processar(categorizada)` é chamado após cada transação classificada (progresso).
     """
     resumo = {"categorizadas": 0, "sem_categoria": 0, "ia_indisponivel": False}
     if not itens:
@@ -210,6 +213,8 @@ async def categorizar_transacoes(
             resumo["categorizadas"] += 1
         else:
             resumo["sem_categoria"] += 1
+        if ao_processar:
+            ao_processar(bool(resultado))
     resumo["ia_indisponivel"] = classificador.quebrado
     await db.flush()
     return resumo

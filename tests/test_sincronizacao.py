@@ -31,6 +31,7 @@ ITEM = "00000000-0000-4000-8000-000000000002"
 @pytest.fixture(autouse=True)
 def _estado_agendador(monkeypatch):
     monkeypatch.setattr(agendador, "_rodando", None)
+    monkeypatch.setattr(agendador, "progresso_categorizacao", None)
     monkeypatch.setattr(agendador, "ultima_categorizacao", None)
 
 
@@ -240,15 +241,53 @@ class TestSincronizacaoPluggy:
             await db.commit()
         _mock_http(monkeypatch, {}, {}, escolha=f"c{transporte_id}")
 
+        vistos = []
+        original = agendador.categorizar_transacoes
+
+        async def espiao(db, itens, **kw):
+            def ao_processar(categorizada):
+                kw["ao_processar"](categorizada)
+                vistos.append(dict(agendador.progresso_categorizacao))
+            return await original(db, itens, ao_processar=ao_processar)
+
+        monkeypatch.setattr(agendador, "categorizar_transacoes", espiao)
         resumo = await agendador.categorizar_pendentes(async_session_test)
 
         assert (resumo["categorizadas"], resumo["sem_categoria"]) == (2, 0)
+        assert [(v["total"], v["processadas"], v["categorizadas"]) for v in vistos] == [(2, 1, 1), (2, 2, 2)]
+        assert agendador.progresso_categorizacao is None
         assert agendador.ultima_categorizacao is resumo
         async with async_session_test() as db:
             transacoes = (await db.execute(select(Transacao))).scalars().all()
             assert all(t.categoria_id is not None for t in transacoes)
             aluguel = next(t for t in transacoes if t.descricao == "Aluguel")
             assert (aluguel.categoria_id, aluguel.categoria_confianca) == (moradia_id, None)
+
+
+class TestProgressoCategorizacao:
+    INICIO = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
+
+    def _progresso(self, total, processadas):
+        return {"total": total, "processadas": processadas, "categorizadas": processadas, "sem_categoria": 0,
+                "iniciado_em": self.INICIO}
+
+    def test_percentual_e_tempo_restante_pela_media(self):
+        resumo = agendador.resumo_progresso_sync(self._progresso(40, 10), self.INICIO + timedelta(seconds=30))
+        assert (resumo["percentual"], resumo["restantes"], resumo["eta"]) == (25, 30, "1 min 30 s")
+
+    def test_sem_processadas_nao_estima_e_total_zero_e_100(self):
+        assert agendador.resumo_progresso_sync(self._progresso(5, 0), self.INICIO)["eta"] is None
+        assert agendador.resumo_progresso_sync(self._progresso(0, 0), self.INICIO)["percentual"] == 100
+        assert agendador.resumo_progresso_sync(None, self.INICIO) is None
+
+    async def test_painel_mostra_barra_de_progresso(self, client, monkeypatch):
+        monkeypatch.setattr(agendador, "_rodando", "categorizacao")
+        monkeypatch.setattr(agendador, "progresso_categorizacao", {
+            "total": 8, "processadas": 2, "categorizadas": 1, "sem_categoria": 1,
+            "iniciado_em": datetime.now(UTC) - timedelta(seconds=10)})
+        html = (await client.get("/sincronizacao/painel?acompanhando=1")).text
+        assert 'role="progressbar"' in html and 'aria-valuenow="2"' in html and "25%" in html
+        assert "<strong>2</strong> de <strong>8</strong>" in html and 'hx-trigger="every 2s"' in html
 
 
 class TestLoopAgendador:

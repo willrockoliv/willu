@@ -36,6 +36,7 @@ async def _painel(
             "proxima_execucao": formatar_brt(config.proxima_execucao),
             "rodando": rodando,
             "ultima_categorizacao": agendador.ultima_categorizacao,
+            "progresso": agendador.progresso_atual() if rodando == "categorizacao" else None,
             "pluggy_configurada": bool(settings.PLUGGY_CLIENT_ID and settings.PLUGGY_CLIENT_SECRET),
             "ia_habilitada": ollama.habilitado(),
             "modelo_ia": settings.OLLAMA_CLASSIF_MODEL,
