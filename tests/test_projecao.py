@@ -890,3 +890,77 @@ class TestCalcularMediaMensal:
         ]
         # Jan: -600, Fev: -400. Média = (-600 + -400)/2 = -500
         assert _calcular_media_mensal(transacoes, hoje) == -500.0
+
+class TestCaixaConsolidado:
+    """Modelo de caixa com cartão: compras não mexem no saldo; a fatura sai no vencimento."""
+
+    HOJE = date(2026, 3, 15)
+
+    def test_compras_do_cartao_saem_so_na_fatura(self):
+        from app.services.fatura import CartaoInfo
+        from app.services.projecao import _serie_diaria, movimentos_de_caixa_sync
+
+        correntes = [{"data": date(2026, 3, 10), "valor": -100.0, "descricao": "Pix", "status": "Executada"}]
+        cartao = CartaoInfo(dia_fechamento=3, dia_vencimento=10, fatura_aberta=300.0,
+                            fatura_fechamento=date(2026, 4, 3), fatura_vencimento=date(2026, 4, 10))
+        compras = [
+            {"data": date(2026, 3, 12), "valor": -300.0, "descricao": "Mercado", "status": "Executada"},
+            {"data": date(2026, 4, 20), "valor": -50.0, "descricao": "TV (2/3)", "status": "Projetada"},
+        ]
+        movimentos = movimentos_de_caixa_sync(correntes, [(cartao, compras, "Nubank › Cartão")], date(2026, 5, 31), self.HOJE)
+        serie = {p["data"]: p for p in _serie_diaria(1000.0, movimentos, date(2026, 3, 1), date(2026, 5, 31), self.HOJE)}
+
+        assert serie["2026-03-12"]["saldo"] == 900.0  # compra no cartão não muda o caixa
+        assert serie["2026-04-10"]["movimentacao"] == -300.0
+        assert serie["2026-04-10"]["detalhes"][0]["descricao"] == "Fatura Nubank › Cartão"
+        assert serie["2026-05-10"]["movimentacao"] == -50.0
+        assert serie["2026-05-31"]["saldo"] == 550.0
+
+    def test_fixa_no_cartao_projeta_na_fatura(self):
+        from app.services.fatura import CartaoInfo
+        from app.services.projecao import movimentos_de_caixa_sync
+
+        cartao = CartaoInfo(dia_fechamento=3, dia_vencimento=10, fatura_aberta=0.0,
+                            fatura_fechamento=date(2026, 4, 3), fatura_vencimento=date(2026, 4, 10))
+        streaming = [{"data": date(2026, 3, 5), "valor": -40.0, "descricao": "Streaming", "status": "Executada",
+                      "categoria_id": 1, "natureza": "Fixa"}]
+        movimentos = movimentos_de_caixa_sync([], [(cartao, streaming, "Cartão")], date(2026, 5, 31), self.HOJE)
+        # Virtual de 05/04 entra no ciclo que fecha 03/05; a de 05/05 vence em 10/06, fora do período
+        assert [(m["data"], m["valor"]) for m in movimentos] == [(date(2026, 5, 10), -40.0)]
+
+
+@pytest.mark.asyncio
+async def test_calcular_projecao_consolida_contas_selecionadas(client):
+    from app.models.conta import Conta, GrupoConta, TipoConta
+    from app.models.transacao import StatusTransacao, Transacao
+    from app.services.projecao import calcular_projecao
+    from tests.conftest import async_session_test
+
+    hoje = date(2026, 3, 15)
+    async with async_session_test() as db:
+        grupo = GrupoConta(nome="Nubank")
+        db.add(grupo)
+        await db.flush()
+        corrente = Conta(nome="Conta corrente", grupo_id=grupo.id, saldo_inicial=1000)
+        outra = Conta(nome="Inter", saldo_inicial=500)
+        cartao = Conta(nome="Cartão", grupo_id=grupo.id, tipo=TipoConta.CARTAO, saldo_inicial=0,
+                       dia_fechamento=3, dia_vencimento=10, fatura_aberta=200,
+                       fatura_fechamento=date(2026, 4, 3), fatura_vencimento=date(2026, 4, 10))
+        db.add_all([corrente, outra, cartao])
+        await db.flush()
+        db.add(Transacao(conta_id=cartao.id, descricao="Mercado", valor_previsto=-200, valor_realizado=-200,
+                         data_vencimento=date(2026, 3, 12), data_pagamento=date(2026, 3, 12),
+                         status=StatusTransacao.EXECUTADA))
+        await db.commit()
+        ids = (corrente.id, outra.id, cartao.id)
+
+    async with async_session_test() as db:
+        todas = await calcular_projecao(db, None, hoje, date(2026, 4, 30), hoje=hoje)
+        so_cartao = await calcular_projecao(db, [ids[2]], hoje, date(2026, 4, 30), hoje=hoje)
+        uma = await calcular_projecao(db, ids[1], hoje, hoje, hoje=hoje)
+        nenhuma = await calcular_projecao(db, [], hoje, hoje, hoje=hoje)
+    assert todas[0]["saldo"] == 1500.0
+    assert todas[-1]["saldo"] == 1300.0
+    assert so_cartao[0]["saldo"] == 0.0 and so_cartao[-1]["saldo"] == -200.0
+    assert uma[0]["saldo"] == 500.0
+    assert nenhuma == []

@@ -31,6 +31,8 @@ ITEM = "00000000-0000-4000-8000-000000000002"
 @pytest.fixture(autouse=True)
 def _estado_agendador(monkeypatch):
     monkeypatch.setattr(agendador, "_rodando", None)
+    monkeypatch.setattr(agendador, "progresso_categorizacao", None)
+    monkeypatch.setattr(agendador, "_cancelar_categorizacao", False)
     monkeypatch.setattr(agendador, "ultima_categorizacao", None)
 
 
@@ -77,6 +79,13 @@ def _mock_http(monkeypatch, transacoes: dict, saldos: dict, escolha=None, falhar
                 "type": "choice", "choice": alvo, "probabilities": {alvo: 0.9}, "confidence": 0.9}}})
         if caminho == "/auth":
             return httpx.Response(200, json={"apiKey": "test-api-key"})
+        if caminho == f"/items/{ITEM}":
+            return httpx.Response(200, json={"status": "UPDATED", "executionStatus": "SUCCESS",
+                                              "lastUpdatedAt": "2026-01-01T00:00:00Z", "connector": {"name": "Banco"}})
+        if caminho == "/accounts":
+            return httpx.Response(200, json={"totalPages": 1, "results": [
+                {"id": a, "name": a, "type": "BANK", "currencyCode": "BRL", "balance": v} for a, v in saldos.items()
+            ]})
         if caminho.startswith("/accounts/"):
             account = caminho.rsplit("/", 1)[1]
             if account in falhar:
@@ -157,7 +166,7 @@ class TestSincronizacaoPluggy:
         hoje = date.today()
         requisicoes = []
         _mock_http(monkeypatch, {CONTA_A: [
-            _txn("txn-old", CONTA_A, -100, hoje - timedelta(days=6)),
+            _txn("txn-old", CONTA_A, -100, hoje - timedelta(days=6), categoria="Transfers"),
             _txn("txn-aluguel", CONTA_A, -1000, hoje - timedelta(days=1), descricao="PIX ALUGUEL"),
             _txn("txn-uber", CONTA_A, -25, hoje, categoria="Taxi and ride-hailing", descricao="UBER *TRIP"),
             _txn("txn-pendente", CONTA_A, -10, hoje, status="PENDING"),
@@ -182,6 +191,8 @@ class TestSincronizacaoPluggy:
             assert aluguel.categoria_confianca is None and aluguel.data_pagamento == hoje - timedelta(days=1)
             uber = transacoes["txn-uber"]
             assert (uber.categoria_id, uber.categoria_confianca) == (transporte_id, Decimal("0.900"))
+            # Categoria da Pluggy persistida (nova e já existente na janela) para a categorização posterior
+            assert (uber.categoria_banco, transacoes["txn-old"].categoria_banco) == ("Taxi and ride-hailing", "Transfers")
             conta = await db.get(Conta, conta_id)
             assert conta.saldo_inicial == Decimal("1625.00")  # 500 − (−100 −1000 −25)
             assert conta.pluggy_ultima_sync is not None
@@ -233,15 +244,119 @@ class TestSincronizacaoPluggy:
             await db.commit()
         _mock_http(monkeypatch, {}, {}, escolha=f"c{transporte_id}")
 
+        vistos = []
+        original = agendador.categorizar_transacoes
+
+        async def espiao(db, itens, **kw):
+            def ao_processar(categorizada):
+                kw["ao_processar"](categorizada)
+                vistos.append(dict(agendador.progresso_categorizacao))
+            return await original(db, itens, ao_processar=ao_processar)
+
+        monkeypatch.setattr(agendador, "categorizar_transacoes", espiao)
         resumo = await agendador.categorizar_pendentes(async_session_test)
 
         assert (resumo["categorizadas"], resumo["sem_categoria"]) == (2, 0)
+        assert [(v["total"], v["processadas"], v["categorizadas"]) for v in vistos] == [(2, 1, 1), (2, 2, 2)]
+        assert agendador.progresso_categorizacao is None
         assert agendador.ultima_categorizacao is resumo
         async with async_session_test() as db:
             transacoes = (await db.execute(select(Transacao))).scalars().all()
             assert all(t.categoria_id is not None for t in transacoes)
             aluguel = next(t for t in transacoes if t.descricao == "Aluguel")
             assert (aluguel.categoria_id, aluguel.categoria_confianca) == (moradia_id, None)
+
+
+    async def test_reclassificar_refaz_so_as_da_ia(self, client, monkeypatch, ollama_on):
+        conta_id, _, moradia_id, transporte_id = await _cenario()
+        async with async_session_test() as db:
+            db.add_all([
+                Transacao(conta_id=conta_id, descricao="UBER", valor_previsto=-30, categoria_id=moradia_id,
+                          categoria_confianca=0.5, data_vencimento=date.today(), status=StatusTransacao.EXECUTADA),
+                Transacao(conta_id=conta_id, descricao="TAXI", valor_previsto=-30, categoria_banco="Taxi",
+                          data_vencimento=date.today(), status=StatusTransacao.EXECUTADA),
+            ])
+            await db.commit()
+        requisicoes = []
+        _mock_http(monkeypatch, {}, {}, escolha=f"c{transporte_id}", requisicoes=requisicoes)
+
+        resumo = await agendador.categorizar_pendentes(async_session_test, reclassificar=True)
+
+        assert (resumo["categorizadas"], resumo["reclassificacao"]) == (3, True)  # UBER, TAXI e "Antiga"
+        estados = [json.loads(r.content)["state"] for r in requisicoes if r.url.path == "/v1/systemone"]
+        assert next(e for e in estados if e["descricao"] == "TAXI")["categoria_do_banco"] == "Taxi"
+        async with async_session_test() as db:
+            transacoes = {t.descricao: t for t in (await db.execute(select(Transacao))).scalars().all()}
+            assert transacoes["UBER"].categoria_id == transporte_id
+            assert (transacoes["Aluguel"].categoria_id, transacoes["Aluguel"].categoria_confianca) == (moradia_id, None)
+
+
+class TestCancelarCategorizacao:
+    async def test_cancelar_para_apos_a_transacao_atual_e_mantem_o_feito(self, client, monkeypatch, ollama_on):
+        conta_id, _, _, transporte_id = await _cenario()
+        async with async_session_test() as db:
+            db.add_all([Transacao(conta_id=conta_id, descricao=f"UBER {i}", valor_previsto=-30,
+                                  data_vencimento=date.today(), status=StatusTransacao.EXECUTADA) for i in range(3)])
+            await db.commit()
+        _mock_http(monkeypatch, {}, {}, escolha=f"c{transporte_id}")
+        original = agendador.categorizar_transacoes
+
+        async def cancela_no_primeiro(db, itens, ao_processar, deve_parar, **kwargs):
+            def processar(categorizada):
+                ao_processar(categorizada)
+                assert agendador.solicitar_cancelamento_categorizacao()
+            return await original(db, itens, ao_processar=processar, deve_parar=deve_parar, **kwargs)
+
+        monkeypatch.setattr(agendador, "categorizar_transacoes", cancela_no_primeiro)
+        monkeypatch.setattr(agendador, "_rodando", "categorizacao")
+        resumo = await agendador.categorizar_pendentes(async_session_test)
+
+        assert (resumo["categorizadas"], resumo["cancelada"], resumo["restantes"]) == (1, True, 3)
+        assert agendador.progresso_categorizacao is None and agendador._cancelar_categorizacao is False
+        async with async_session_test() as db:
+            sem = (await db.execute(select(Transacao).where(Transacao.categoria_id.is_(None)))).scalars().all()
+            assert len(sem) == 3
+
+    async def test_cancelar_sem_categorizacao_em_andamento(self, client):
+        html = (await client.post("/sincronizacao/categorizar/cancelar")).text
+        assert "Nenhuma categorização em andamento." in html
+
+    async def test_cancelar_mostra_estado_cancelando(self, client, monkeypatch):
+        monkeypatch.setattr(agendador, "_rodando", "categorizacao")
+        monkeypatch.setattr(agendador, "progresso_categorizacao", {
+            "total": 8, "processadas": 2, "categorizadas": 2, "sem_categoria": 0, "iniciado_em": datetime.now(UTC)})
+        assert "/sincronizacao/categorizar/cancelar" in (await client.get("/sincronizacao/painel")).text
+
+        html = (await client.post("/sincronizacao/categorizar/cancelar")).text
+        assert agendador._cancelar_categorizacao is True
+        assert "Cancelamento solicitado" in html and "Cancelando…" in html
+        assert "/sincronizacao/categorizar/cancelar" not in html
+
+
+class TestProgressoCategorizacao:
+    INICIO = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
+
+    def _progresso(self, total, processadas):
+        return {"total": total, "processadas": processadas, "categorizadas": processadas, "sem_categoria": 0,
+                "iniciado_em": self.INICIO}
+
+    def test_percentual_e_tempo_restante_pela_media(self):
+        resumo = agendador.resumo_progresso_sync(self._progresso(40, 10), self.INICIO + timedelta(seconds=30))
+        assert (resumo["percentual"], resumo["restantes"], resumo["eta"]) == (25, 30, "1 min 30 s")
+
+    def test_sem_processadas_nao_estima_e_total_zero_e_100(self):
+        assert agendador.resumo_progresso_sync(self._progresso(5, 0), self.INICIO)["eta"] is None
+        assert agendador.resumo_progresso_sync(self._progresso(0, 0), self.INICIO)["percentual"] == 100
+        assert agendador.resumo_progresso_sync(None, self.INICIO) is None
+
+    async def test_painel_mostra_barra_de_progresso(self, client, monkeypatch):
+        monkeypatch.setattr(agendador, "_rodando", "categorizacao")
+        monkeypatch.setattr(agendador, "progresso_categorizacao", {
+            "total": 8, "processadas": 2, "categorizadas": 1, "sem_categoria": 1,
+            "iniciado_em": datetime.now(UTC) - timedelta(seconds=10)})
+        html = (await client.get("/sincronizacao/painel?acompanhando=1")).text
+        assert 'role="progressbar"' in html and 'aria-valuenow="2"' in html and "25%" in html
+        assert "<strong>2</strong> de <strong>8</strong>" in html and 'hx-trigger="every 2s"' in html
 
 
 class TestLoopAgendador:
@@ -364,6 +479,24 @@ class TestRotasSincronizacao:
         assert "Categorização iniciada" in response.text
         await asyncio.gather(*agendador._tarefas)
 
+    async def test_reclassificar(self, client, monkeypatch, ollama_on):
+        chamadas = []
+
+        async def falso(sessionmaker=None, reclassificar=False):
+            chamadas.append((reclassificar, agendador.em_andamento()))
+            return {}
+
+        monkeypatch.setattr(agendador, "categorizar_pendentes", falso)
+        assert "/sincronizacao/reclassificar" in (await client.get("/sincronizacao/painel")).text
+        response = await client.post("/sincronizacao/reclassificar")
+        assert "Reclassificação iniciada" in response.text
+        assert 'hx-trigger="every 2s"' in response.text
+        await asyncio.gather(*agendador._tarefas)
+        assert chamadas == [(True, "categorizacao")]
+
+    async def test_reclassificar_sem_ia(self, client):
+        assert "IA desabilitada" in (await client.post("/sincronizacao/reclassificar")).text
+
 
 class TestBadgeIA:
     async def test_badge_e_edicao_manual_limpa_confianca(self, client):
@@ -388,3 +521,193 @@ class TestBadgeIA:
         async with async_session_test() as db:
             t = await db.get(Transacao, ids[0])
             assert (t.categoria_id, t.categoria_confianca) == (ids[2], None)
+
+
+CARTAO = "00000000-0000-4000-8000-00000000000c"
+
+
+def _mock_cartao(monkeypatch, transacoes: dict, saldos: dict, account_extra: dict | None = None):
+    """Pluggy com uma conta corrente (CONTA_A) e um cartão (CARTAO) no mesmo item."""
+
+    def responder(request: httpx.Request) -> httpx.Response:
+        caminho = request.url.path
+        if caminho == "/auth":
+            return httpx.Response(200, json={"apiKey": "test-api-key"})
+        if caminho == f"/items/{ITEM}":
+            return httpx.Response(200, json={"status": "UPDATED", "executionStatus": "SUCCESS",
+                                              "lastUpdatedAt": "2026-01-01T00:00:00Z", "connector": {"name": "Nubank"}})
+        if caminho == "/accounts":
+            contas = [{"id": a, "name": "Cartão Nubank" if a == CARTAO else a, "currencyCode": "BRL", "balance": v,
+                       **({"type": "CREDIT", "subtype": "CREDIT_CARD", **(account_extra or {})} if a == CARTAO
+                          else {"type": "BANK"})} for a, v in saldos.items()]
+            return httpx.Response(200, json={"totalPages": 1, "results": contas})
+        if caminho.startswith("/accounts/"):
+            account = caminho.rsplit("/", 1)[1]
+            dados = {"id": account, "itemId": ITEM, "currencyCode": "BRL", "balance": saldos[account],
+                     "updatedAt": "2026-01-01T00:00:00Z", "type": "BANK"}
+            if account == CARTAO:
+                dados.update({"type": "CREDIT", "subtype": "CREDIT_CARD", **(account_extra or {})})
+            return httpx.Response(200, json=dados)
+        assert caminho == "/v2/transactions"
+        return httpx.Response(200, json={"results": transacoes.get(request.url.params["accountId"], []), "next": None})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(pluggy.httpx, "AsyncClient", lambda **kw: real(**{**kw, "transport": httpx.MockTransport(responder)}))
+
+
+def _txn_cartao(tid, amount, dia, status="POSTED", descricao=None, operation_type=None, parcela=None):
+    dados = {
+        "id": tid, "accountId": CARTAO, "description": descricao or tid, "amount": amount,
+        "date": dia.isoformat() + "T12:00:00Z", "currencyCode": "BRL", "status": status,
+        "type": "DEBIT" if amount > 0 else "CREDIT",
+    }
+    if operation_type:
+        dados["operationType"] = operation_type
+    if parcela:
+        dados["creditCardMetadata"] = {"installmentNumber": parcela[0], "totalInstallments": parcela[1]}
+    return dados
+
+
+async def _contas_nubank():
+    from app.models.conta import GrupoConta, TipoConta
+
+    async with async_session_test() as db:
+        grupo = GrupoConta(nome="Nubank")
+        db.add(grupo)
+        await db.flush()
+        corrente = Conta(nome="Conta corrente", grupo_id=grupo.id, saldo_inicial=0, pluggy_account_id=CONTA_A)
+        cartao = Conta(nome="Cartão", grupo_id=grupo.id, tipo=TipoConta.CARTAO, saldo_inicial=0, pluggy_account_id=CARTAO)
+        db.add_all([corrente, cartao])
+        await db.commit()
+        return corrente.id, cartao.id
+
+
+class TestCartaoPluggy:
+    async def test_importa_cartao_inverte_sinal_pendentes_parcelas_e_pareia_pagamento(self, client, monkeypatch, pluggy_on):
+        hoje = date.today()
+        corrente_id, cartao_id = await _contas_nubank()
+        _mock_cartao(monkeypatch, {
+            CONTA_A: [
+                _txn("pix-fatura", CONTA_A, -150, hoje - timedelta(days=3), descricao="Pix enviado Nu Pagamentos"),
+                _txn("mercado", CONTA_A, -80, hoje - timedelta(days=2), descricao="Mercado"),
+            ],
+            CARTAO: [
+                _txn_cartao("compra", 200, hoje - timedelta(days=5), descricao="Restaurante"),
+                _txn_cartao("estorno", -20, hoje - timedelta(days=4), descricao="Estorno Uber"),
+                _txn_cartao("pagto", -150, hoje - timedelta(days=2), descricao="Pagamento recebido",
+                            operation_type="PAGAMENTO_FATURA"),
+                _txn_cartao("pend", 35, hoje, status="PENDING", descricao="Padaria"),
+                _txn_cartao("parc", 100, hoje + timedelta(days=30), status="PENDING", descricao="TV", parcela=(2, 10)),
+            ],
+        }, {CONTA_A: 1000, CARTAO: 215}, {"creditData": {"creditLimit": 2000, "availableCreditLimit": 1685}})
+
+        r = await client.post(f"/api/pluggy/contas/{cartao_id}/importar-transacoes")
+        assert r.status_code == 200, r.text
+        assert r.json()["importadas"] == 5
+        r = await client.post(f"/api/pluggy/contas/{corrente_id}/importar-transacoes")
+        assert r.status_code == 200, r.text
+
+        async with async_session_test() as db:
+            cartao = await db.get(Conta, cartao_id)
+            assert cartao.saldo_inicial == 0 and cartao.fatura_aberta == Decimal("215.00")
+            assert cartao.limite == Decimal("2000.00")
+            ts = {t.pluggy_transaction_id: t for t in (await db.execute(select(Transacao))).scalars().all()}
+            assert ts["compra"].valor_realizado == Decimal("-200.00") and not ts["compra"].transferencia
+            assert ts["estorno"].valor_realizado == Decimal("20.00") and not ts["estorno"].transferencia
+            assert ts["pagto"].transferencia
+            assert ts["pend"].pluggy_pendente and ts["pend"].status == StatusTransacao.EXECUTADA
+            assert ts["parc"].status == StatusTransacao.PROJETADA
+            assert (ts["parc"].parcela_atual, ts["parc"].total_parcelas) == (2, 10)
+            assert ts["pix-fatura"].transferencia  # pareado pelo valor/data no mesmo grupo
+            assert not ts["mercado"].transferencia
+
+    async def test_sync_cartao_substitui_pendente_postada_herdando_categoria(self, client, monkeypatch, pluggy_on):
+        hoje = date.today()
+        _, cartao_id = await _contas_nubank()
+        async with async_session_test() as db:
+            cat = Categoria(nome="Alimentação", tipo=TipoCategoria.DESPESA, natureza=NaturezaCategoria.VARIAVEL)
+            db.add(cat)
+            await db.flush()
+            cartao = await db.get(Conta, cartao_id)
+            cartao.pluggy_importacao_data = hoje - timedelta(days=1)
+            db.add(Transacao(conta_id=cartao_id, descricao="Padaria", descricao_banco="Padaria", valor_previsto=-35,
+                             valor_realizado=-35, data_vencimento=hoje - timedelta(days=1),
+                             data_pagamento=hoje - timedelta(days=1), status=StatusTransacao.EXECUTADA,
+                             pluggy_transaction_id="pend-1", pluggy_pendente=True, categoria_id=cat.id))
+            await db.commit()
+            cat_id = cat.id
+
+        _mock_cartao(monkeypatch, {CARTAO: [
+            _txn_cartao("posted-1", 35, hoje - timedelta(days=1), descricao="Padaria"),
+        ]}, {CARTAO: 35}, {"creditData": {"balanceDueDate": (hoje + timedelta(days=20)).isoformat() + "T00:00:00Z"}})
+        async with async_session_test() as db:
+            resumo, novas = await pluggy.sincronizar_conta(cartao_id, db)
+            await db.commit()
+        assert novas == []
+        async with async_session_test() as db:
+            ts = (await db.execute(select(Transacao))).scalars().all()
+            assert [(t.pluggy_transaction_id, t.categoria_id, t.pluggy_pendente) for t in ts] == [("posted-1", cat_id, False)]
+            cartao = await db.get(Conta, cartao_id)
+            assert cartao.fatura_aberta == Decimal("35.00") and cartao.saldo_inicial == 0
+            assert cartao.fatura_vencimento == hoje + timedelta(days=20)
+
+    async def test_sync_cartao_pendente_nao_consome_projetada_do_usuario(self, client, monkeypatch, pluggy_on):
+        hoje = date.today()
+        _, cartao_id = await _contas_nubank()
+        async with async_session_test() as db:
+            cartao = await db.get(Conta, cartao_id)
+            cartao.pluggy_importacao_data = hoje - timedelta(days=1)
+            db.add(Transacao(conta_id=cartao_id, descricao="Streaming", valor_previsto=-40,
+                             data_vencimento=hoje, status=StatusTransacao.PROJETADA))
+            await db.commit()
+
+        pluggy_txns = {CARTAO: [_txn_cartao("pend-1", 40, hoje, status="PENDING", descricao="NETFLIX")]}
+        extra = {"creditData": {"balanceDueDate": (hoje + timedelta(days=20)).isoformat() + "T00:00:00Z"}}
+        _mock_cartao(monkeypatch, pluggy_txns, {CARTAO: 40}, extra)
+        async with async_session_test() as db:
+            await pluggy.sincronizar_conta(cartao_id, db)
+            await db.commit()
+
+        pluggy_txns[CARTAO] = [_txn_cartao("posted-1", 40, hoje, descricao="NETFLIX")]
+        async with async_session_test() as db:
+            resumo, _ = await pluggy.sincronizar_conta(cartao_id, db)
+            await db.commit()
+        assert resumo["conciliadas"] == 1
+        async with async_session_test() as db:
+            ts = (await db.execute(select(Transacao))).scalars().all()
+            assert [(t.descricao, t.pluggy_transaction_id, t.status, t.pluggy_pendente) for t in ts] == [
+                ("Streaming", "posted-1", StatusTransacao.EXECUTADA, False)
+            ]
+
+    async def test_sync_descobre_cartao_novo_e_vincula_subconta_manual(self, client, monkeypatch, pluggy_on):
+        from app.models.conta import GrupoConta, TipoConta
+
+        hoje = date.today()
+        async with async_session_test() as db:
+            grupo = GrupoConta(nome="Nubank", pluggy_item_id=ITEM)
+            db.add(grupo)
+            await db.flush()
+            corrente = Conta(nome="Nubank", grupo_id=grupo.id, saldo_inicial=0, pluggy_account_id=CONTA_A,
+                             pluggy_importacao_data=hoje - timedelta(days=1))
+            manual = Conta(nome="Cartão de crédito", grupo_id=grupo.id, tipo=TipoConta.CARTAO, saldo_inicial=0,
+                           dia_fechamento=2, dia_vencimento=9)
+            db.add_all([corrente, manual])
+            await db.commit()
+            manual_id = manual.id
+
+        _mock_cartao(monkeypatch, {CARTAO: [_txn_cartao("c-1", 120, hoje - timedelta(days=3), descricao="MERCADO")]},
+                     {CONTA_A: 0, CARTAO: 120}, {"creditData": {"creditLimit": 1000}})
+        resumo = await agendador.sincronizar_todas(async_session_test)
+
+        assert resumo["erros"] == 0 and resumo["contas_novas"] == 1
+        assert resumo["contas"][0] == {"conta_id": manual_id, "conta": "Cartão de crédito",
+                                       "importacao_inicial": True, "importadas": 1}
+        assert [c["conta_id"] for c in resumo["contas"]].count(manual_id) == 1
+        async with async_session_test() as db:
+            contas = (await db.execute(select(Conta))).scalars().all()
+            assert len(contas) == 2
+            cartao = await db.get(Conta, manual_id)
+            assert (cartao.pluggy_account_id, cartao.nome, cartao.dia_fechamento) == (CARTAO, "Cartão de crédito", 2)
+            assert cartao.pluggy_importacao_data is not None and cartao.limite == Decimal("1000.00")
+            ts = (await db.execute(select(Transacao).where(Transacao.conta_id == manual_id))).scalars().all()
+            assert [(t.descricao, t.valor_previsto) for t in ts] == [("MERCADO", Decimal("-120.00"))]

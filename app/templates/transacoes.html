@@ -59,7 +59,7 @@
                 <a href="{{ request.scope.root_path }}/transacoes/?mes={{ mes }}&ano={{ ano }}&conta_id={{ conta.id }}{% if natureza_filtro %}&natureza={{ natureza_filtro }}{% endif %}"
                    class="px-3 py-1.5 text-xs font-medium rounded-lg transition-colors
                           {% if conta.id == conta_id %}bg-primary-600 text-white{% else %}bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600{% endif %}">
-                    {{ conta.nome }}
+                    {% if conta.is_cartao %}💳 {% endif %}{{ conta.nome_completo }}
                 </a>
                 {% endfor %}
             </div>

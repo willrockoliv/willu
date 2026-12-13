@@ -59,10 +59,14 @@
         <select name="conta_id" required
             class="w-full rounded-lg border-gray-300 shadow-sm focus:ring-primary-500 focus:border-primary-500 text-sm">
             <option value="">Selecione...</option>
-            {% for conta in contas %}
-            <option value="{{ conta.id }}" {% if transacao and transacao.conta_id == conta.id %}selected{% endif %}>
-                {{ conta.nome }}
-            </option>
+            {% for grupo, subcontas in contas | groupby('grupo_id') %}
+            <optgroup label="{{ subcontas[0].grupo.nome if subcontas[0].grupo else subcontas[0].nome }}">
+                {% for conta in subcontas %}
+                <option value="{{ conta.id }}" {% if transacao and transacao.conta_id == conta.id %}selected{% endif %}>
+                    {% if conta.is_cartao %}💳{% else %}🏦{% endif %} {{ conta.nome_completo }}
+                </option>
+                {% endfor %}
+            </optgroup>
             {% endfor %}
         </select>
     </div>
@@ -98,6 +102,21 @@
                 <span class="text-xs text-gray-400 dark:text-gray-500">Total de parcelas</span>
             </div>
         </div>
+    </div>
+
+    <!-- Transferência -->
+    <div>
+        <input type="hidden" name="transferencia" value="0">
+        <label class="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input type="checkbox" name="transferencia" value="1" id="transferencia-check"
+                onchange="if (this.checked) { const c = document.getElementById('categoria-select'); c.value = ''; c.dispatchEvent(new Event('change')); }"
+                class="mt-0.5 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+                {% if transacao and transacao.transferencia %}checked{% endif %}>
+            <span>
+                Transferência entre contas próprias
+                <span class="block text-xs text-gray-400 dark:text-gray-500">Ex: pagamento de fatura do cartão. Fica fora dos gastos e sem categoria.</span>
+            </span>
+        </label>
     </div>
 
     <!-- Status -->

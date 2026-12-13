@@ -1,39 +1,190 @@
-<!-- Lista de Contas Partial -->
-{% if contas %}
-<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-    {% for conta in contas %}
-    <div class="bg-white dark:bg-gray-800 rounded-xl border border-gray-100 dark:border-gray-700 shadow-sm p-5 hover:shadow-md transition-shadow">
-        <div class="flex items-center justify-between mb-3">
-            <h3 class="font-semibold text-gray-800 dark:text-gray-100">{{ conta.nome }}</h3>
-            <button
-                hx-delete="{{ request.scope.root_path }}/contas/{{ conta.id }}"
-                hx-target="#contas-lista"
-                hx-confirm="Tem certeza que deseja excluir '{{ conta.nome }}'?"
-                class="p-1 rounded hover:bg-red-50 dark:hover:bg-red-900/30 text-gray-400 hover:text-red-500 dark:hover:text-red-400"
-            >
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
-                </svg>
-            </button>
+<!-- Lista de Contas Partial: contas pai com subcontas (conta corrente / cartão de crédito) -->
+{% set input_cls = "w-full rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 shadow-sm focus:ring-primary-500 focus:border-primary-500 text-sm" %}
+{% set label_cls = "block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1" %}
+{% if erro %}
+<div class="mb-4 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/30 px-4 py-2 text-sm text-red-700 dark:text-red-300" role="alert">{{ erro }}</div>
+{% endif %}
+{% if grupos %}
+<div class="space-y-5">
+    {% for grupo in grupos %}
+    <section class="bg-white dark:bg-gray-800 rounded-xl border border-gray-100 dark:border-gray-700 shadow-sm p-4 sm:p-5" data-grupo-id="{{ grupo.id }}">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div class="flex items-center gap-2 min-w-0">
+                <h2 class="text-lg font-semibold text-gray-900 dark:text-white truncate">{{ grupo.nome }}</h2>
+                {% if grupo.pluggy_item_id %}
+                <span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-primary-50 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300">Open Finance</span>
+                {% endif %}
+            </div>
+            <div class="flex items-center gap-1">
+                <details class="relative">
+                    <summary class="list-none cursor-pointer px-2 py-1 rounded text-xs text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 dark:text-gray-400">Renomear</summary>
+                    <form hx-put="{{ request.scope.root_path }}/contas/grupos/{{ grupo.id }}" hx-target="#contas-lista"
+                        class="absolute right-0 z-20 mt-1 w-64 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg p-3 flex gap-2">
+                        <input type="text" name="nome" value="{{ grupo.nome }}" required class="{{ input_cls }}">
+                        <button type="submit" class="px-3 py-1.5 bg-primary-600 hover:bg-primary-700 text-white text-xs font-medium rounded-lg">Salvar</button>
+                    </form>
+                </details>
+                <button
+                    hx-delete="{{ request.scope.root_path }}/contas/grupos/{{ grupo.id }}"
+                    hx-target="#contas-lista"
+                    hx-confirm="Excluir '{{ grupo.nome }}' com todas as subcontas e transações?"
+                    class="p-1 rounded hover:bg-red-50 dark:hover:bg-red-900/30 text-gray-400 hover:text-red-500 dark:hover:text-red-400"
+                    title="Excluir conta e subcontas"
+                >
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+                    </svg>
+                </button>
+            </div>
         </div>
-        <p class="text-sm text-gray-500 dark:text-gray-400">Saldo inicial:</p>
-        <p class="text-lg font-bold {% if conta.saldo_inicial >= 0 %}text-accent-600 dark:text-accent-400{% else %}text-red-600 dark:text-red-400{% endif %}">
-            R$ {{ "%.2f" | format(conta.saldo_inicial) }}
-        </p>
-        {% if conta.pluggy_account_id %}
-            {% if conta.pluggy_importacao_data %}
-            <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">Histórico demo importado desde {{ conta.pluggy_historico_inicio.strftime('%d/%m/%Y') }}.</p>
-            {% if conta.pluggy_ultima_sync %}
-            <p class="text-xs text-gray-500 dark:text-gray-400">Última sincronização: {{ conta.pluggy_ultima_sync | data_brt }}.</p>
-            {% endif %}
-            {% else %}
-            <button type="button" data-pluggy-transactions="{{ request.scope.root_path }}/api/pluggy/contas/{{ conta.id }}/importar-transacoes"
-                class="mt-3 text-sm font-medium text-primary-700 dark:text-primary-300 hover:underline disabled:opacity-50">
-                Importar transações demo
-            </button>
-            {% endif %}
-        {% endif %}
-    </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {% for conta in grupo.contas %}
+            <div class="rounded-lg border {% if conta.is_cartao %}border-violet-100 dark:border-violet-900/50 bg-violet-50/40 dark:bg-violet-900/10{% else %}border-gray-100 dark:border-gray-700 bg-gray-50/60 dark:bg-gray-700/30{% endif %} p-4">
+                <div class="flex items-start justify-between gap-2 mb-2">
+                    <div class="min-w-0">
+                        <p class="text-[11px] uppercase tracking-wide text-gray-400 dark:text-gray-500">{% if conta.is_cartao %}💳{% else %}🏦{% endif %} {{ conta.tipo.value }}{% if conta.final_cartao %} · •••• {{ conta.final_cartao }}{% endif %}</p>
+                        <h3 class="font-semibold text-gray-800 dark:text-gray-100 truncate">{{ conta.nome }}</h3>
+                    </div>
+                    <button
+                        hx-delete="{{ request.scope.root_path }}/contas/{{ conta.id }}"
+                        hx-target="#contas-lista"
+                        hx-confirm="Tem certeza que deseja excluir '{{ conta.nome }}' e suas transações?"
+                        class="p-1 rounded hover:bg-red-50 dark:hover:bg-red-900/30 text-gray-400 hover:text-red-500 dark:hover:text-red-400"
+                        title="Excluir subconta"
+                    >
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+                        </svg>
+                    </button>
+                </div>
+
+                {% if conta.is_cartao %}
+                <dl class="grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
+                    {% if conta.fatura_aberta is not none %}
+                    <dt class="text-gray-500 dark:text-gray-400">Fatura aberta</dt>
+                    <dd class="text-right font-semibold text-red-600 dark:text-red-400">R$ {{ "%.2f" | format(conta.fatura_aberta) }}</dd>
+                    {% endif %}
+                    {% if conta.limite %}
+                    <dt class="text-gray-500 dark:text-gray-400">Limite</dt>
+                    <dd class="text-right text-gray-700 dark:text-gray-200">R$ {{ "%.2f" | format(conta.limite) }}</dd>
+                    {% endif %}
+                    {% if conta.limite_disponivel is not none %}
+                    <dt class="text-gray-500 dark:text-gray-400">Disponível</dt>
+                    <dd class="text-right text-gray-700 dark:text-gray-200">R$ {{ "%.2f" | format(conta.limite_disponivel) }}</dd>
+                    {% endif %}
+                    <dt class="text-gray-500 dark:text-gray-400">Fechamento</dt>
+                    <dd class="text-right text-gray-700 dark:text-gray-200">{% if conta.fatura_fechamento %}{{ conta.fatura_fechamento.strftime('%d/%m') }}{% elif conta.dia_fechamento %}dia {{ conta.dia_fechamento }}{% else %}—{% endif %}</dd>
+                    <dt class="text-gray-500 dark:text-gray-400">Vencimento</dt>
+                    <dd class="text-right text-gray-700 dark:text-gray-200">{% if conta.fatura_vencimento %}{{ conta.fatura_vencimento.strftime('%d/%m') }}{% elif conta.dia_vencimento %}dia {{ conta.dia_vencimento }}{% else %}—{% endif %}</dd>
+                </dl>
+                {% else %}
+                <p class="text-sm text-gray-500 dark:text-gray-400">Saldo inicial:</p>
+                <p class="text-lg font-bold {% if conta.saldo_inicial >= 0 %}text-accent-600 dark:text-accent-400{% else %}text-red-600 dark:text-red-400{% endif %}">
+                    R$ {{ "%.2f" | format(conta.saldo_inicial) }}
+                </p>
+                {% endif %}
+
+                {% if conta.pluggy_account_id %}
+                    {% if conta.pluggy_importacao_data %}
+                    <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">Histórico importado desde {{ conta.pluggy_historico_inicio.strftime('%d/%m/%Y') }}.</p>
+                    {% if conta.pluggy_ultima_sync %}
+                    <p class="text-xs text-gray-500 dark:text-gray-400">Última sincronização: {{ conta.pluggy_ultima_sync | data_brt }}.</p>
+                    {% endif %}
+                    {% else %}
+                    <button type="button" data-pluggy-transactions="{{ request.scope.root_path }}/api/pluggy/contas/{{ conta.id }}/importar-transacoes"
+                        {% if conta.is_cartao %}data-cartao{% endif %}
+                        class="mt-3 text-sm font-medium text-primary-700 dark:text-primary-300 hover:underline disabled:opacity-50">
+                        Importar transações
+                    </button>
+                    {% endif %}
+                {% endif %}
+
+                <details class="mt-3">
+                    <summary class="cursor-pointer text-xs font-medium text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200">Editar</summary>
+                    <form hx-put="{{ request.scope.root_path }}/contas/{{ conta.id }}" hx-target="#contas-lista" class="mt-2 grid grid-cols-2 gap-2">
+                        <div class="col-span-2">
+                            <label class="{{ label_cls }}">Nome</label>
+                            <input type="text" name="nome" value="{{ conta.nome }}" required class="{{ input_cls }}">
+                        </div>
+                        {% if conta.is_cartao %}
+                        <div class="col-span-2">
+                            <label class="{{ label_cls }}">Limite (R$)</label>
+                            <input type="number" name="limite" step="0.01" min="0" value="{{ conta.limite if conta.limite is not none else '' }}" class="{{ input_cls }}">
+                        </div>
+                        <div>
+                            <label class="{{ label_cls }}">Dia fechamento</label>
+                            <input type="number" name="dia_fechamento" min="1" max="31" value="{{ conta.dia_fechamento or '' }}" class="{{ input_cls }}">
+                        </div>
+                        <div>
+                            <label class="{{ label_cls }}">Dia vencimento</label>
+                            <input type="number" name="dia_vencimento" min="1" max="31" value="{{ conta.dia_vencimento or '' }}" class="{{ input_cls }}">
+                        </div>
+                        {% elif not conta.pluggy_account_id %}
+                        <div class="col-span-2">
+                            <label class="{{ label_cls }}">Saldo inicial (R$)</label>
+                            <input type="number" name="saldo_inicial" step="0.01" value="{{ '%.2f' | format(conta.saldo_inicial) }}" class="{{ input_cls }}">
+                        </div>
+                        {% endif %}
+                        {% if grupos | length > 1 %}
+                        <div class="col-span-2">
+                            <label class="{{ label_cls }}">Pertence a</label>
+                            <select name="grupo_id" class="{{ input_cls }}">
+                                {% for g in grupos %}
+                                <option value="{{ g.id }}" {% if g.id == conta.grupo_id %}selected{% endif %}>{{ g.nome }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        {% endif %}
+                        <button type="submit" class="col-span-2 px-3 py-1.5 bg-primary-600 hover:bg-primary-700 text-white text-xs font-medium rounded-lg">Salvar</button>
+                    </form>
+                </details>
+            </div>
+            {% endfor %}
+
+            <!-- Nova subconta -->
+            <details class="rounded-lg border border-dashed border-gray-300 dark:border-gray-600 p-4">
+                <summary class="cursor-pointer text-sm font-medium text-primary-700 dark:text-primary-300">+ Adicionar subconta</summary>
+                {% if grupo.pluggy_item_id %}
+                <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">Contas e cartões deste banco conectado chegam sozinhos ao clicar em <strong>Sincronizar</strong>. Uma subconta cadastrada aqui, do mesmo tipo e sem lançamentos, é vinculada automaticamente à da Pluggy.</p>
+                {% endif %}
+                <form hx-post="{{ request.scope.root_path }}/contas/" hx-target="#contas-lista" class="mt-3 grid grid-cols-2 gap-2" data-form-subconta>
+                    <input type="hidden" name="grupo_id" value="{{ grupo.id }}">
+                    {% set sugere_cartao = (grupo.contas | length > 0) and (grupo.contas | selectattr('is_cartao') | list | length == 0) %}
+                    <div class="col-span-2">
+                        <label class="{{ label_cls }}">Tipo</label>
+                        <select name="tipo" class="{{ input_cls }}"
+                            onchange="this.form.querySelectorAll('[data-cartao-campo]').forEach(e => e.classList.toggle('hidden', this.value !== 'Cartão de crédito')); this.form.querySelectorAll('[data-corrente-campo]').forEach(e => e.classList.toggle('hidden', this.value === 'Cartão de crédito'))">
+                            {% for t in tipos %}
+                            <option value="{{ t.value }}" {% if (t.value == 'Cartão de crédito') == sugere_cartao %}selected{% endif %}>{{ t.value }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-span-2">
+                        <label class="{{ label_cls }}">Nome (opcional)</label>
+                        <input type="text" name="nome" placeholder="Padrão: nome do tipo" class="{{ input_cls }}">
+                    </div>
+                    <div class="col-span-2 {% if sugere_cartao %}hidden{% endif %}" data-corrente-campo>
+                        <label class="{{ label_cls }}">Saldo inicial (R$)</label>
+                        <input type="number" name="saldo_inicial" step="0.01" value="0" class="{{ input_cls }}">
+                    </div>
+                    <div class="col-span-2 {% if not sugere_cartao %}hidden{% endif %}" data-cartao-campo>
+                        <label class="{{ label_cls }}">Limite (R$)</label>
+                        <input type="number" name="limite" step="0.01" min="0" class="{{ input_cls }}">
+                    </div>
+                    <div class="{% if not sugere_cartao %}hidden{% endif %}" data-cartao-campo>
+                        <label class="{{ label_cls }}">Dia fechamento</label>
+                        <input type="number" name="dia_fechamento" min="1" max="31" class="{{ input_cls }}">
+                    </div>
+                    <div class="{% if not sugere_cartao %}hidden{% endif %}" data-cartao-campo>
+                        <label class="{{ label_cls }}">Dia vencimento</label>
+                        <input type="number" name="dia_vencimento" min="1" max="31" class="{{ input_cls }}">
+                    </div>
+                    <button type="submit" class="col-span-2 px-3 py-1.5 bg-primary-600 hover:bg-primary-700 text-white text-xs font-medium rounded-lg">Adicionar</button>
+                </form>
+            </details>
+        </div>
+    </section>
     {% endfor %}
 </div>
 {% else %}

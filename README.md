@@ -4,7 +4,10 @@ Aplicação web de finanças pessoais com foco em **projeção de saldo futuro**
 
 ## ✨ Funcionalidades
 
-- 📊 **Dashboard Visual** — Gráfico de projeção diária de saldo (linha sólida para passado, pontilhada para futuro)
+- 📊 **Dashboard consolidado** — Todas as contas por padrão, com filtro multisseleção (por conta pai/subconta); cards de saldo atual, **saldo livre** (saldo − faturas em aberto), previsão do fim do mês e dias negativos; gráfico/lista de projeção diária
+- 🏦 **Contas pai e subcontas** — Cada conta (ex: Nubank) agrupa **conta corrente** e **cartão de crédito**
+- 💳 **Cartão de crédito** — Importação via Pluggy (compras, pendentes e parcelas futuras), painel com gasto no ciclo, pagamentos antecipados, restante a pagar e uso do limite
+- 🏷️ **Gastos por categoria** — Ranking com barras e % (data da compra, corrente + cartão, sem pagamentos de fatura); clique filtra a lista de transações do dashboard
 - 📅 **Calendário Financeiro** — Visão mensal com alertas para dias negativos ou de alto impacto
 - 🔮 **Projeção Inteligente** — Transações fixas repetem mensalmente, recorrentes projetam parcelas restantes, variáveis usam média mensal histórica
 - ➕ **Entrada Rápida** — FAB (Floating Action Button) para cadastro ágil de transações
@@ -130,11 +133,13 @@ Acesse: **http://localhost:8000**
 
 Configure `PLUGGY_CLIENT_ID` e `PLUGGY_CLIENT_SECRET` com suas credenciais reais no ambiente do servidor ou no arquivo local `.env`. Nunca inclua essas credenciais no frontend ou no controle de versão. Reinicie a aplicação após alterar as variáveis; no Docker, recrie o serviço `app` para receber os novos valores.
 
-A página **Contas** tem o botão **Conectar banco**, que abre o Pluggy Connect e inclui instituições sandbox. Após a conexão, contas bancárias em reais são importadas com o saldo recebido como saldo inicial. Contas já importadas não são duplicadas nem atualizadas; cartões e moedas estrangeiras não são importados.
+A página **Contas** tem o botão **Conectar banco**, que abre o Pluggy Connect e inclui instituições sandbox. Após a conexão, a conta corrente (`BANK`) e o cartão de crédito (`CREDIT`) em reais são importados como subcontas de uma mesma conta pai, nomeada pelo conector (ex: *Nubank*) e identificada pelo `itemId`. A conta corrente recebe o saldo como saldo inicial; o cartão guarda limite, limite disponível, fatura em aberto (`balance`, já abatida de pagamentos antecipados), fechamento e vencimento (`creditData`). Contas já importadas não são duplicadas; moedas estrangeiras não são importadas.
 
-Em uma conta demo Pluggy sem lançamentos existentes, **Importar transações demo** importa uma única vez as transações liquidadas em reais disponíveis e recalcula o saldo inicial para preservar o saldo bancário. Transações pendentes e futuras não são importadas. Datas usam UTC; se a data local do servidor for diferente da data UTC, a importação aguarda até que coincidam. O histórico disponibilizado pode ser incompleto, e saldos anteriores à primeira transação importada não são garantidos. Uma conexão em sincronização pode exigir nova tentativa. Contas reais ainda não são suportadas.
+Em uma subconta Pluggy sem lançamentos existentes, **Importar transações** importa uma única vez as transações em reais disponíveis. Na conta corrente, só as liquidadas entram e o saldo inicial é recalculado para preservar o saldo bancário. No cartão, o sinal é invertido (gasto = negativo), pendentes entram marcadas como *Pendente* e parcelas futuras entram como Projetadas. Datas usam UTC; se a data local do servidor for diferente da data UTC, a importação aguarda até que coincidam. O histórico disponibilizado pode ser incompleto, e saldos anteriores à primeira transação importada não são garantidos. Uma conexão em sincronização pode exigir nova tentativa. Contas reais ainda não são suportadas.
 
-**Sincronização automática**: após a importação inicial, a seção *Sincronização automática* da página **Contas** lê periodicamente as novas transações liquidadas (padrão: 1x/dia às 07:00 BRT; configurável por horários diários ou intervalo em horas, com botão *Sincronizar agora*). Cada transação nova é conciliada com uma Projetada da mesma conta (data ±3 dias, valor ±5%, mantendo a categoria dela) ou criada como Executada e categorizada pela IA; o saldo inicial é recalculado para bater com o saldo do banco. A Pluggy atualiza os dados do banco cerca de 1x por dia. O agendador roda dentro do processo web (`SYNC_SCHEDULER_ENABLED`); use um único worker do Uvicorn.
+**Pagamentos de fatura** (inclusive antecipados) são marcados como **transferência** dos dois lados: o crédito no cartão (`operationType`/descrição) e o débito na corrente (palavras-chave ou pareamento por valor ±3 dias com o pagamento no cartão da mesma conta pai). Transferências ficam fora de gastos, categorias e da IA; o toggle *Transferência entre contas próprias* no formulário da transação corrige casos não detectados.
+
+**Sincronização automática**: após a importação inicial, a seção *Sincronização automática* da página **Contas** lê periodicamente as novas transações liquidadas (padrão: 1x/dia às 07:00 BRT; configurável por horários diários ou intervalo em horas, com botão *Sincronizar agora*). Cada transação nova é conciliada com uma Projetada da mesma conta (data ±3 dias, valor ±5%, mantendo a categoria dela) ou criada como Executada e categorizada pela IA; o saldo inicial é recalculado para bater com o saldo do banco. Cada sincronização também procura **contas e cartões novos** nos bancos já conectados (ex.: o cartão de um banco conectado antes do suporte a cartões) e faz a importação inicial deles; uma subconta cadastrada à mão no mesmo banco, do mesmo tipo e sem lançamentos, é vinculada à da Pluggy em vez de duplicada. As transações dessa importação inicial ficam para o botão *Categorizar pendentes*, que mostra uma barra de progresso (processadas de total, %, categorizadas/sem categoria e tempo restante estimado) atualizada a cada 2 s, com botão *Cancelar* (para após a transação atual, mantendo o que já foi categorizado). A Pluggy atualiza os dados do banco cerca de 1x por dia. O agendador roda dentro do processo web (`SYNC_SCHEDULER_ENABLED`); use um único worker do Uvicorn.
 
 Para bancos existentes, execute `alembic upgrade head` antes de iniciar a versão atualizada (o `entrypoint.sh` faz isso no Docker).
 
@@ -153,7 +158,7 @@ docker compose up -d
 
 O próprio serviço `ollama` baixa os modelos (`OLLAMA_MODEL` e `OLLAMA_CLASSIF_MODEL`) na subida; o download fica salvo no volume `ollama` (só baixa de novo se o modelo mudar).
 
-- **Categorização**: o d1-omni escolhe entre as categorias do tipo da transação (despesa/receita) ou "nenhuma"; abaixo de `OLLAMA_CLASSIF_MIN_CONF` (0.6) a transação fica sem categoria. Categorias aplicadas automaticamente exibem `🤖 NN%` na lista de transações. O botão *Categorizar pendentes* (página Contas) processa transações antigas sem categoria.
+- **Categorização**: antes de chamar a IA, o app consulta o **histórico manual** — se você já categorizou o mesmo estabelecimento sempre da mesma forma, reaproveita (`🤖 100%`, sem IA). Caso contrário, o d1-omni escolhe entre as categorias do tipo (nomes repetidos com naturezas diferentes viram **uma única opção**) ou "nenhuma", recebendo pistas do estabelecimento (`Ifd*` = iFood, Uber, QuintoAndar, IOF…), meio (corrente/cartão), parcelamento, categoria da Pluggy e até 5 exemplos parecidos que você categorizou. A natureza é resolvida depois: compra parcelada (`x/y`) → variante Recorrente; senão pelo histórico ou por uma pergunta extra ao modelo. Abaixo de `OLLAMA_CLASSIF_MIN_CONF` (0.6) a transação fica sem categoria. Categorias aplicadas automaticamente exibem `🤖 NN%`. Na página Contas, *Categorizar pendentes* processa transações sem categoria e *♻️ Reclassificar IA* refaz as categorias aplicadas pela IA (as manuais nunca mudam).
 - **Importação**: só linhas sem match (`❓ Nova`) são enviadas ao modelo; o resultado aparece como `🤖 IA` e precisa ser confirmado. Se o Ollama falhar/estourar o timeout, a importação segue normalmente sem categoria.
 - **Chat** (`/chat`): o app calcula um resumo (saldos, resumo mensal, categorias, projeções) e o envia como contexto; o modelo não faz as contas. Respostas em CPU levam alguns segundos.
 
@@ -163,18 +168,21 @@ O próprio serviço `ollama` baixa os modelos (`OLLAMA_MODEL` e `OLLAMA_CLASSIF_
 pytest tests/ -v
 ```
 
-**186 testes passando:**
+**332 testes passando:**
 
 | Arquivo | Testes | Escopo |
 |---------|--------|--------|
-| `test_api.py` | 40 | Integração HTTP — CRUD contas, categorias, transações, dashboard, importação |
-| `test_projecao.py` | 45 | Projeção de saldo — fixas, recorrentes, variáveis (média), esporádicas, `_add_months` |
-| `test_schemas.py` | 22 | Validação Pydantic — campos obrigatórios, defaults, rejeição de inválidos |
+| `test_api.py` | 72 | Integração HTTP — contas pai/subcontas, categorias, transações (toggle transferência), dashboard, importação, Pluggy |
+| `test_projecao.py` | 48 | Projeção de saldo — fixas, recorrentes, variáveis (média), esporádicas, caixa consolidado com faturas |
+| `test_schemas.py` | 28 | Validação Pydantic — campos obrigatórios, defaults, rejeição de inválidos |
 | `test_importacao.py` | 21 | Parser CSV/OFX — encoding, delimitadores, formatos de data, detecção |
-| `test_conciliacao.py` | 19 | Motor conciliação — dicionário, fuzzy, palavras-chave, prioridades |
-| `test_models.py` | 17 | Models — `valor_efetivo`, `repr`, enums (incluindo Esporádica) |
-| `test_ollama.py` | 33 | Classificador d1-omni (`/v1/systemone`) e chat (Ollama mockado) |
-| `test_sincronizacao.py` | 32 | Agendador (horários BRT/intervalo), sync Pluggy incremental, categorização por IA, rotas do painel |
+| `test_conciliacao.py` | 18 | Motor conciliação — dicionário, fuzzy, palavras-chave, prioridades |
+| `test_models.py` | 18 | Models — `valor_efetivo`, `repr`, enums (incluindo Esporádica) |
+| `test_ollama.py` | 49 | Classificador d1-omni (`/v1/systemone`), memória manual, pistas, natureza e chat (Ollama mockado) |
+| `test_sincronizacao.py` | 45 | Agendador, sync Pluggy incremental (corrente e cartão, descoberta de contas novas), categorização por IA (com progresso, cancelamento e reclassificação), rotas do painel |
+| `test_fatura.py` | 16 | Ciclos de fatura, projeção de faturas no vencimento (pagamentos e projetadas), resumo do cartão |
+| `test_transferencias.py` | 6 | Detecção e pareamento de pagamentos de fatura |
+| `test_dashboard.py` | 11 | Seleção de contas, saldo livre, ranking de categorias, lista paginada, partials multi-conta |
 
 > Testes unitários usam funções `_sync` (sem banco). Testes de integração usam SQLite in-memory via fixtures do `conftest.py`.
 
@@ -187,20 +195,24 @@ willu/
 │   ├── config.py                # Settings via pydantic-settings + .env
 │   ├── database.py              # Engine async + sessionmaker + Base + get_db
 │   ├── models/
-│   │   ├── conta.py             # Conta (id, nome, saldo_inicial)
+│   │   ├── conta.py             # GrupoConta (pai) + Conta (subconta: corrente/cartão)
 │   │   ├── categoria.py         # Categoria (id, nome, tipo, natureza) + enums
 │   │   ├── transacao.py         # Transacao (ciclo Projetada→Executada) + parcelas
 │   │   └── dicionario_conciliacao.py  # Aprendizado de conciliação
 │   ├── schemas/                 # Schemas Pydantic (Create, Update, Read)
 │   ├── routers/
-│   │   ├── dashboard.py         # GET / (dashboard), /api/projecao, /api/calendario
-│   │   ├── contas.py            # CRUD /contas/
+│   │   ├── dashboard.py         # GET / (dashboard), /api/projecao, /api/calendario, /api/dashboard/transacoes
+│   │   ├── contas.py            # CRUD /contas/ (subcontas) + /contas/grupos (contas pai)
 │   │   ├── categorias.py        # CRUD /categorias/ + /categorias/options
 │   │   ├── transacoes.py        # CRUD /transacoes/ + modal form
 │   │   ├── importacao.py        # /importacao/ + upload + confirmar + confirmar-todas
 │   │   └── chat.py              # /chat/ + /chat/enviar (background + polling)
 │   ├── services/
-│   │   ├── projecao.py          # Projeção inteligente (fixas, recorrentes, variáveis por média)
+│   │   ├── projecao.py          # Projeção inteligente (fixas, recorrentes, variáveis por média), multi-conta
+│   │   ├── fatura.py            # Ciclos de fatura, faturas no vencimento, resumo do cartão
+│   │   ├── transferencias.py    # Pagamentos de fatura como transferência
+│   │   ├── dashboard.py         # Filtro de contas, gastos por categoria/natureza, lista paginada
+│   │   ├── contas.py            # Contas pai/subcontas
 │   │   ├── conciliacao.py       # Motor 3 camadas (dicionário → fuzzy → palavras-chave)
 │   │   ├── importacao.py        # Parser OFX/CSV + detecção de formato
 │   │   ├── ollama.py            # Cliente Ollama (semáforo 1 inferência por vez)
@@ -237,9 +249,10 @@ willu/
 
 ## 📋 Modelo de Dados
 
-- **Contas** — Contas bancárias e carteiras (`nome`, `saldo_inicial`)
+- **Contas pai** (`grupos_conta`) — Agrupam subcontas de uma instituição (`nome`, `pluggy_item_id`)
+- **Contas** (subcontas) — `tipo` (`Conta corrente`/`Cartão de crédito`), `saldo_inicial` (corrente) e dados do cartão (`limite`, `dia_fechamento`, `dia_vencimento`, `fatura_aberta`…)
 - **Categorias** — Classificação com tipo (`Receita`/`Despesa`) e natureza (`Fixa`/`Recorrente`/`Variável`/`Esporádica`)
-- **Transações** — Registros financeiros com ciclo de vida (`Projetada` → `Executada`), parcelas opcionais (`parcela_atual`, `total_parcelas`) e `descricao_banco`
+- **Transações** — Registros financeiros com ciclo de vida (`Projetada` → `Executada`), parcelas opcionais (`parcela_atual`, `total_parcelas`), `descricao_banco`, `transferencia` e `pluggy_pendente`
 - **Dicionário de Conciliação** — Mapeia descrições bancárias para categorias (aprendizado automático)
 
 ## 🔄 Ciclo de Vida das Transações
@@ -259,6 +272,11 @@ O sistema gera transações virtuais futuras com base na natureza da categoria:
 | **Esporádica** | **Não projeta** — gastos imprevisíveis/únicos |
 
 O horizonte de projeção é configurável no dashboard (30, 60, 90, 180 dias ou 1 ano).
+
+### Cartão de crédito: caixa × competência
+
+- **Caixa (saldo/projeção)** — só contas correntes têm saldo. Compras no cartão não mexem no caixa: a fatura em aberto sai na data de vencimento atual; parcelas futuras e projeções (fixas/variáveis) lançadas no cartão saem no vencimento da fatura do ciclo em que caem (compra no dia do fechamento vai para a fatura seguinte). Cartão manual: soma das transações de cada ciclo.
+- **Competência (gastos)** — compras do cartão e da corrente contam na data da compra, por categoria, sem transferências.
 
 ## 🧠 Motor de Conciliação
 

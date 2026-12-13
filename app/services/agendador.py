@@ -9,15 +9,16 @@ import asyncio
 import json
 import logging
 from datetime import datetime, time, timedelta, timezone
+from functools import partial
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import database
 from app.config import get_settings
 from app.models.config_sync import ConfigSync, ModoSync, StatusSync
-from app.models.conta import Conta
+from app.models.conta import Conta, GrupoConta, TipoConta
 from app.models.transacao import Transacao
 from app.services import pluggy
 from app.services.classificador_llm import categorizar_transacoes
@@ -31,6 +32,9 @@ LOTE_CATEGORIZACAO = 25
 _rodando: str | None = None
 _tarefas: set[asyncio.Task] = set()
 ultima_categorizacao: dict | None = None
+# Progresso da categorização em andamento: {total, processadas, categorizadas, sem_categoria, iniciado_em}
+progresso_categorizacao: dict | None = None
+_cancelar_categorizacao = False
 
 
 class ConfigInvalida(ValueError):
@@ -159,13 +163,18 @@ async def sincronizar_todas(sessionmaker=None) -> dict:
         resumo["motivo"] = "Pluggy não configurada"
         return resumo
 
+    importadas = await _importar_contas_novas(sessionmaker, resumo)
+
     async with sessionmaker() as db:
         conta_ids = (await db.execute(
             select(Conta.id).where(Conta.pluggy_account_id.is_not(None), Conta.pluggy_importacao_data.is_not(None))
-            .order_by(Conta.id)
+            # Cartões primeiro: os pagamentos de fatura já marcados ajudam a parear os débitos da corrente
+            .order_by(case((Conta.tipo == TipoConta.CARTAO, 0), else_=1), Conta.id)
         )).scalars().all()
 
     for conta_id in conta_ids:
+        if conta_id in importadas:
+            continue
         async with sessionmaker() as db:
             try:
                 resumo_conta, novas = await pluggy.sincronizar_conta(conta_id, db)
@@ -192,6 +201,57 @@ async def sincronizar_todas(sessionmaker=None) -> dict:
         resumo["sem_categoria"] += categorizacao["sem_categoria"]
         resumo["ia_indisponivel"] = resumo["ia_indisponivel"] or categorizacao["ia_indisponivel"]
     return resumo
+
+
+async def _importar_contas_novas(sessionmaker, resumo: dict) -> set[int]:
+    """
+    Descobre contas/cartões novos nos bancos já conectados (ex.: cartão de um banco conectado antes do
+    suporte a cartões) e faz a importação inicial deles. Devolve os ids importados nesta execução.
+    """
+    async with sessionmaker() as db:
+        itens = (await db.execute(
+            select(GrupoConta.pluggy_item_id).where(GrupoConta.pluggy_item_id.is_not(None)).order_by(GrupoConta.id)
+        )).scalars().all()
+
+    novas: list[int] = []
+    for item_id in itens:
+        async with sessionmaker() as db:
+            try:
+                descoberta = await pluggy.importar_contas(item_id, db)
+                await db.commit()
+            except pluggy.PluggyError as exc:
+                await db.rollback()
+                logger.warning("Falha ao buscar contas novas do item %s: %r", item_id, exc)
+                continue
+        novas.extend(descoberta.get("conta_ids", []))
+    if not novas:
+        return set()
+
+    async with sessionmaker() as db:
+        contas = (await db.execute(
+            select(Conta).where(Conta.id.in_(novas))
+            .order_by(case((Conta.tipo == TipoConta.CARTAO, 0), else_=1), Conta.id)
+        )).scalars().all()
+        alvos = [(c.id, c.nome) for c in contas]
+
+    importadas = set()
+    for conta_id, nome in alvos:
+        async with sessionmaker() as db:
+            try:
+                resultado = await pluggy.importar_transacoes_demo(conta_id, db)
+                await db.commit()
+            except (pluggy.PluggyError, pluggy.PluggyImportConflict, pluggy.PluggyAccountNotFound) as exc:
+                await db.rollback()
+                logger.warning("Falha na importação inicial da conta %s: %r", conta_id, exc)
+                resumo["erros"] += 1
+                resumo["contas"].append({"conta_id": conta_id, "conta": nome,
+                                         "erro": str(exc) or "Falha na importação inicial; use Importar transações"})
+                continue
+        importadas.add(conta_id)
+        resumo["contas"].append({"conta_id": conta_id, "conta": nome, "importacao_inicial": True,
+                                 "importadas": resultado.get("importadas", 0)})
+    resumo["contas_novas"] = len(alvos)
+    return importadas
 
 
 def _status(resumo: dict) -> StatusSync:
@@ -225,28 +285,89 @@ async def executar_sync(sessionmaker=None) -> dict:
     return resumo
 
 
-async def categorizar_pendentes(sessionmaker=None) -> dict:
-    """Categoriza via IA todas as transações sem categoria (em lotes, persistindo o progresso)."""
-    global ultima_categorizacao
+def resumo_progresso_sync(progresso: dict | None, agora: datetime) -> dict | None:
+    """Percentual e tempo restante estimado (pela média por transação até agora) para exibir na tela."""
+    if not progresso:
+        return None
+    total, feitas = progresso["total"], progresso["processadas"]
+    restantes = max(total - feitas, 0)
+    percentual = 100 if total == 0 else min(round(feitas / total * 100), 100)
+    eta = None
+    if feitas and restantes:
+        decorrido = (agora - progresso["iniciado_em"]).total_seconds()
+        segundos = round(decorrido / feitas * restantes)
+        eta = f"{segundos // 60} min {segundos % 60:02d} s" if segundos >= 60 else f"{segundos} s"
+    return {**progresso, "restantes": restantes, "percentual": percentual, "eta": eta}
+
+
+def solicitar_cancelamento_categorizacao() -> bool:
+    """Pede para a categorização em andamento parar após a transação atual. False se nada estiver rodando."""
+    global _cancelar_categorizacao
+    if _rodando != "categorizacao" or progresso_categorizacao is None:
+        return False
+    _cancelar_categorizacao = True
+    progresso_categorizacao["cancelando"] = True
+    return True
+
+
+def progresso_atual() -> dict | None:
+    return resumo_progresso_sync(progresso_categorizacao, _agora())
+
+
+async def categorizar_pendentes(sessionmaker=None, reclassificar: bool = False) -> dict:
+    """
+    Categoriza via IA todas as transações sem categoria (em lotes, persistindo o progresso).
+    `reclassificar`: refaz também as que a IA já categorizou — só as categorizadas manualmente ficam intactas.
+    """
+    global ultima_categorizacao, progresso_categorizacao, _cancelar_categorizacao
     sessionmaker = sessionmaker or database.async_session
     resumo = {"categorizadas": 0, "sem_categoria": 0, "ia_indisponivel": False}
+    if reclassificar:
+        resumo["reclassificacao"] = True
+    sem_categoria_manual = (
+        or_(Transacao.categoria_id.is_(None), Transacao.categoria_confianca.is_not(None))
+        if reclassificar else Transacao.categoria_id.is_(None)
+    )
+    pendente = (sem_categoria_manual, Transacao.transferencia.is_(False))
+    async with sessionmaker() as db:
+        total = (await db.execute(select(func.count(Transacao.id)).where(*pendente))).scalar_one()
+    progresso = {"total": total, "processadas": 0, "categorizadas": 0, "sem_categoria": 0, "iniciado_em": _agora(),
+                 "reclassificacao": reclassificar}
+    progresso_categorizacao = progresso
+    _cancelar_categorizacao = False
+
+    def ao_processar(categorizada: bool) -> None:
+        progresso["processadas"] += 1
+        progresso["categorizadas" if categorizada else "sem_categoria"] += 1
+
     ultimo_id = 0
-    while True:
-        async with sessionmaker() as db:
-            lote = (await db.execute(
-                select(Transacao).where(Transacao.categoria_id.is_(None), Transacao.id > ultimo_id)
-                .order_by(Transacao.id).limit(LOTE_CATEGORIZACAO)
-            )).scalars().all()
-            if not lote:
+    try:
+        while True:
+            async with sessionmaker() as db:
+                lote = (await db.execute(
+                    select(Transacao).where(*pendente, Transacao.id > ultimo_id)
+                    .order_by(Transacao.id).limit(LOTE_CATEGORIZACAO)
+                )).scalars().all()
+                if not lote:
+                    break
+                ultimo_id = lote[-1].id
+                parcial = await categorizar_transacoes(
+                    db, [(t, None) for t in lote], ao_processar=ao_processar,
+                    deve_parar=lambda: _cancelar_categorizacao, sobrescrever_ia=reclassificar,
+                )
+                await db.commit()
+            resumo["categorizadas"] += parcial["categorizadas"]
+            resumo["sem_categoria"] += parcial["sem_categoria"]
+            if parcial["ia_indisponivel"]:
+                resumo["ia_indisponivel"] = True
                 break
-            ultimo_id = lote[-1].id
-            parcial = await categorizar_transacoes(db, [(t, None) for t in lote])
-            await db.commit()
-        resumo["categorizadas"] += parcial["categorizadas"]
-        resumo["sem_categoria"] += parcial["sem_categoria"]
-        if parcial["ia_indisponivel"]:
-            resumo["ia_indisponivel"] = True
-            break
+            if _cancelar_categorizacao:
+                resumo["cancelada"] = True
+                resumo["restantes"] = max(total - progresso["processadas"], 0)
+                break
+    finally:
+        progresso_categorizacao = None
+        _cancelar_categorizacao = False
     resumo["concluido_em"] = _agora().isoformat()
     ultima_categorizacao = resumo
     return resumo
@@ -263,11 +384,17 @@ async def _executar_marcado(tipo: str, funcao, sessionmaker):
 
 
 def iniciar_em_background(tipo: str, sessionmaker=None) -> asyncio.Task | None:
-    """tipo: 'sync' | 'categorizacao'. Retorna None se já houver uma tarefa em andamento."""
+    """
+    tipo: 'sync' | 'categorizacao' | 'reclassificacao' (roda como 'categorizacao', refazendo o que a IA já
+    categorizou). Retorna None se já houver uma tarefa em andamento.
+    """
     global _rodando
     if _rodando:
         return None
-    funcao = executar_sync if tipo == "sync" else categorizar_pendentes
+    if tipo == "reclassificacao":
+        funcao, tipo = partial(categorizar_pendentes, reclassificar=True), "categorizacao"
+    else:
+        funcao = executar_sync if tipo == "sync" else categorizar_pendentes
     _rodando = tipo
     tarefa = asyncio.create_task(_executar_marcado(tipo, funcao, sessionmaker))
     _tarefas.add(tarefa)

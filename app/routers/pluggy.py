@@ -44,9 +44,11 @@ async def importar_contas_pluggy(request: ImportarContasRequest, db: AsyncSessio
     if not settings.PLUGGY_CLIENT_ID or not settings.PLUGGY_CLIENT_SECRET:
         raise HTTPException(status_code=503, detail="Pluggy nao configurada")
     try:
-        return await importar_contas(str(request.itemId), db)
+        resumo = await importar_contas(str(request.itemId), db)
     except PluggyError:
         raise HTTPException(status_code=502, detail="Falha ao importar contas Pluggy") from None
+    resumo.pop("conta_ids", None)
+    return resumo
 
 
 @router.post("/api/pluggy/contas/{conta_id}/importar-transacoes")

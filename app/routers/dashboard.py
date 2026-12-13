@@ -1,107 +1,97 @@
 from datetime import date, timedelta
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import select, func, and_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.database import get_db
-from app.models.conta import Conta
-from app.models.categoria import Categoria, NaturezaCategoria, TipoCategoria
-from app.models.transacao import Transacao, StatusTransacao
-from app.services.projecao import calcular_projecao
+from app.services import dashboard as svc
+from app.services.projecao import calcular_projecao, carregar_contas
 
 router = APIRouter(tags=["Dashboard"])
 templates = Jinja2Templates(directory="app/templates")
 
 
+def _periodo(data_inicio: str | None, data_fim: str | None, dias_futuro: int, hoje: date) -> tuple[date, date]:
+    inicio = date.fromisoformat(data_inicio) if data_inicio else hoje - timedelta(days=30)
+    fim = date.fromisoformat(data_fim) if data_fim else hoje + timedelta(days=dias_futuro)
+    return inicio, fim
+
+
+async def _selecao(db: AsyncSession, conta_ids: list[int], conta_id: int | None):
+    """(contas selecionadas, ids, todas_selecionadas)."""
+    todas = await carregar_contas(db)
+    ids_todas = [c.id for c in todas]
+    ids = svc.resolver_selecao_sync(ids_todas, conta_ids, conta_id)
+    return [c for c in todas if c.id in ids], ids, len(ids) == len(ids_todas)
+
+
+def _fim_do_mes(hoje: date) -> date:
+    if hoje.month == 12:
+        return date(hoje.year, 12, 31)
+    return date(hoje.year, hoje.month + 1, 1) - timedelta(days=1)
+
+
 @router.get("/", response_class=HTMLResponse)
 async def dashboard(
     request: Request,
+    conta_ids: list[int] = Query(default=[]),
     conta_id: int | None = None,
     dias_futuro: int = 90,
     data_inicio: str | None = None,
     data_fim: str | None = None,
     db: AsyncSession = Depends(get_db),
 ):
-    """Página principal com o dashboard de projeção."""
-    # Buscar contas
-    result = await db.execute(select(Conta).order_by(Conta.nome))
-    contas = result.scalars().all()
-
-    # Se nenhuma conta, mostrar página vazia
-    if not contas:
+    """Página principal: visão consolidada de todas as contas (ou das selecionadas no filtro)."""
+    hoje = date.today()
+    grupos = await svc.listar_grupos(db)
+    if not grupos:
         return templates.TemplateResponse(
             request, "dashboard.html",
-            {"contas": [], "projecao": [], "conta_selecionada": None, "hoje": date.today(), "dias_futuro": dias_futuro,
+            {"grupos": [], "projecao": [], "hoje": hoje, "dias_futuro": dias_futuro,
              "data_inicio": "", "data_fim": ""},
         )
 
-    conta_selecionada = conta_id or (contas[0].id if contas else None)
+    contas, ids, todas = await _selecao(db, conta_ids, conta_id)
+    dt_inicio, dt_fim = _periodo(data_inicio, data_fim, dias_futuro, hoje)
+    projecao = await calcular_projecao(db, ids, dt_inicio, dt_fim, hoje=hoje)
 
-    hoje = date.today()
-
-    # Período: usar parâmetros de filtro se fornecidos, senão padrão
-    if data_inicio:
-        dt_inicio = date.fromisoformat(data_inicio)
-    else:
-        dt_inicio = hoje - timedelta(days=30)
-
-    if data_fim:
-        dt_fim = date.fromisoformat(data_fim)
-    else:
-        dt_fim = hoje + timedelta(days=dias_futuro)
-
-    projecao = await calcular_projecao(db, conta_selecionada, dt_inicio, dt_fim)
-
-    # Resumo para cards
-    saldo_atual = 0.0
-    saldo_fim_mes = 0.0
+    saldo_atual = saldo_fim_mes = 0.0
+    fim_mes = _fim_do_mes(hoje).isoformat()
     for p in projecao:
         if p["data"] == hoje.isoformat():
             saldo_atual = p["saldo"]
-        # Fim do mês corrente
-        fim_mes = date(hoje.year, hoje.month + 1, 1) - timedelta(days=1) if hoje.month < 12 else date(hoje.year, 12, 31)
-        if p["data"] == fim_mes.isoformat():
+        if p["data"] == fim_mes:
             saldo_fim_mes = p["saldo"]
+    dias_negativos = sum(1 for p in projecao if p["saldo"] < 0 and p["tipo"] == "projetado")
 
-    # Dias negativos
-    dias_negativos = [p for p in projecao if p["saldo"] < 0 and p["tipo"] == "projetado"]
-
-    # Somatório de despesas por natureza no período
-    despesas_natureza = {n.value: 0.0 for n in NaturezaCategoria}
-    stmt = (
-        select(Categoria.natureza, func.sum(Transacao.valor_previsto))
-        .join(Categoria, Transacao.categoria_id == Categoria.id)
-        .where(
-            and_(
-                Transacao.conta_id == conta_selecionada,
-                Categoria.tipo == TipoCategoria.DESPESA,
-                Transacao.data_vencimento >= dt_inicio,
-                Transacao.data_vencimento <= dt_fim,
-            )
-        )
-        .group_by(Categoria.natureza)
-    )
-    result_nat = await db.execute(stmt)
-    for natureza, total in result_nat.all():
-        despesas_natureza[natureza.value if hasattr(natureza, 'value') else natureza] = abs(float(total or 0))
+    cartoes = await svc.resumos_cartoes(db, contas, hoje)
+    faturas_abertas = round(sum(c["restante"] for c in cartoes), 2)
+    filtro_qs = svc.query_filtro(ids, todas, data_inicio=dt_inicio.isoformat(), data_fim=dt_fim.isoformat())
 
     return templates.TemplateResponse(
         request, "dashboard.html",
         {
-            "contas": contas,
-            "conta_selecionada": conta_selecionada,
+            "grupos": grupos,
+            "selecionadas": set(ids),
+            "todas_selecionadas": todas,
+            "contas_selecionadas": contas,
+            "tem_corrente": any(not c.is_cartao for c in contas),
             "projecao": projecao,
             "saldo_atual": saldo_atual,
+            "saldo_livre": svc.saldo_livre_sync(projecao, hoje, faturas_abertas),
+            "faturas_abertas": faturas_abertas,
             "saldo_fim_mes": saldo_fim_mes,
-            "dias_negativos": len(dias_negativos),
+            "dias_negativos": dias_negativos,
+            "cartoes": cartoes,
             "hoje": hoje,
             "dias_futuro": dias_futuro,
             "data_inicio": dt_inicio.isoformat(),
             "data_fim": dt_fim.isoformat(),
-            "despesas_natureza": despesas_natureza,
+            "despesas_natureza": await svc.despesas_por_natureza(db, ids, dt_inicio, dt_fim),
+            "gastos_categoria": await svc.gastos_por_categoria(db, ids, dt_inicio, dt_fim),
+            "filtro_qs": filtro_qs,
+            "contas_qs": svc.query_filtro(ids, todas),
         },
     )
 
@@ -109,7 +99,8 @@ async def dashboard(
 @router.get("/api/projecao", response_class=HTMLResponse)
 async def api_projecao(
     request: Request,
-    conta_id: int,
+    conta_ids: list[int] = Query(default=[]),
+    conta_id: int | None = None,
     dias_futuro: int = 90,
     data_inicio: str | None = None,
     data_fim: str | None = None,
@@ -117,21 +108,17 @@ async def api_projecao(
 ):
     """Retorna o partial do gráfico via HTMX."""
     hoje = date.today()
-    dt_inicio = date.fromisoformat(data_inicio) if data_inicio else hoje - timedelta(days=30)
-    dt_fim = date.fromisoformat(data_fim) if data_fim else hoje + timedelta(days=dias_futuro)
-
-    projecao = await calcular_projecao(db, conta_id, dt_inicio, dt_fim)
-
-    return templates.TemplateResponse(
-        request, "partials/grafico.html",
-        {"projecao": projecao, "hoje": hoje},
-    )
+    dt_inicio, dt_fim = _periodo(data_inicio, data_fim, dias_futuro, hoje)
+    _, ids, _ = await _selecao(db, conta_ids, conta_id)
+    projecao = await calcular_projecao(db, ids, dt_inicio, dt_fim, hoje=hoje)
+    return templates.TemplateResponse(request, "partials/grafico.html", {"projecao": projecao, "hoje": hoje})
 
 
 @router.get("/api/projecao-lista", response_class=HTMLResponse)
 async def api_projecao_lista(
     request: Request,
-    conta_id: int,
+    conta_ids: list[int] = Query(default=[]),
+    conta_id: int | None = None,
     dias_futuro: int = 90,
     data_inicio: str | None = None,
     data_fim: str | None = None,
@@ -139,21 +126,17 @@ async def api_projecao_lista(
 ):
     """Retorna o partial da lista de projeção via HTMX."""
     hoje = date.today()
-    dt_inicio = date.fromisoformat(data_inicio) if data_inicio else hoje - timedelta(days=30)
-    dt_fim = date.fromisoformat(data_fim) if data_fim else hoje + timedelta(days=dias_futuro)
-
-    projecao = await calcular_projecao(db, conta_id, dt_inicio, dt_fim)
-
-    return templates.TemplateResponse(
-        request, "partials/projecao_lista.html",
-        {"projecao": projecao, "hoje": hoje},
-    )
+    dt_inicio, dt_fim = _periodo(data_inicio, data_fim, dias_futuro, hoje)
+    _, ids, _ = await _selecao(db, conta_ids, conta_id)
+    projecao = await calcular_projecao(db, ids, dt_inicio, dt_fim, hoje=hoje)
+    return templates.TemplateResponse(request, "partials/projecao_lista.html", {"projecao": projecao, "hoje": hoje})
 
 
 @router.get("/api/calendario", response_class=HTMLResponse)
 async def api_calendario(
     request: Request,
-    conta_id: int,
+    conta_ids: list[int] = Query(default=[]),
+    conta_id: int | None = None,
     ano: int | None = None,
     mes: int | None = None,
     db: AsyncSession = Depends(get_db),
@@ -169,10 +152,8 @@ async def api_calendario(
     else:
         data_fim = date(ano, mes + 1, 1) - timedelta(days=1)
 
-    projecao = await calcular_projecao(db, conta_id, data_inicio, data_fim)
-
-    # Weekday do dia 1 do mês (0=segunda, 6=domingo) para alinhar o grid
-    primeiro_weekday = data_inicio.weekday()
+    _, ids, todas = await _selecao(db, conta_ids, conta_id)
+    projecao = await calcular_projecao(db, ids, data_inicio, data_fim, hoje=hoje)
 
     return templates.TemplateResponse(
         request, "partials/calendario.html",
@@ -180,8 +161,39 @@ async def api_calendario(
             "projecao": projecao,
             "ano": ano,
             "mes": mes,
-            "conta_id": conta_id,
+            "contas_qs": svc.query_filtro(ids, todas),
             "hoje": hoje,
-            "primeiro_weekday": primeiro_weekday,
+            # Weekday do dia 1 do mês (0=segunda, 6=domingo) para alinhar o grid
+            "primeiro_weekday": data_inicio.weekday(),
+        },
+    )
+
+
+@router.get("/api/dashboard/transacoes", response_class=HTMLResponse)
+async def api_dashboard_transacoes(
+    request: Request,
+    conta_ids: list[int] = Query(default=[]),
+    conta_id: int | None = None,
+    dias_futuro: int = 90,
+    data_inicio: str | None = None,
+    data_fim: str | None = None,
+    categoria: str | None = None,
+    pagina: int = 1,
+    db: AsyncSession = Depends(get_db),
+):
+    """Lista paginada das transações do dashboard (filtrável por categoria a partir do ranking)."""
+    hoje = date.today()
+    dt_inicio, dt_fim = _periodo(data_inicio, data_fim, dias_futuro, hoje)
+    _, ids, todas = await _selecao(db, conta_ids, conta_id)
+    if categoria not in (None, "", "sem") and not categoria.isdigit():
+        categoria = None
+    dados = await svc.listar_transacoes(db, ids, dt_inicio, dt_fim, categoria or None, pagina)
+    return templates.TemplateResponse(
+        request, "partials/dashboard_transacoes.html",
+        {
+            **dados,
+            "hoje": hoje,
+            "categoria": categoria or "",
+            "filtro_qs": svc.query_filtro(ids, todas, data_inicio=dt_inicio.isoformat(), data_fim=dt_fim.isoformat()),
         },
     )

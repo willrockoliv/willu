@@ -36,6 +36,7 @@ async def _painel(
             "proxima_execucao": formatar_brt(config.proxima_execucao),
             "rodando": rodando,
             "ultima_categorizacao": agendador.ultima_categorizacao,
+            "progresso": agendador.progresso_atual() if rodando == "categorizacao" else None,
             "pluggy_configurada": bool(settings.PLUGGY_CLIENT_ID and settings.PLUGGY_CLIENT_SECRET),
             "ia_habilitada": ollama.habilitado(),
             "modelo_ia": settings.OLLAMA_CLASSIF_MODEL,
@@ -93,3 +94,21 @@ async def categorizar(request: Request, db: AsyncSession = Depends(get_db)):
     if agendador.iniciar_em_background("categorizacao") is None:
         return await _painel(request, db, erro="Já existe uma sincronização ou categorização em andamento.")
     return await _painel(request, db, mensagem="Categorização iniciada.")
+
+
+@router.post("/reclassificar", response_class=HTMLResponse)
+async def reclassificar(request: Request, db: AsyncSession = Depends(get_db)):
+    if not ollama.habilitado():
+        return await _painel(request, db, erro="IA desabilitada (defina OLLAMA_ENABLED=true).")
+    if agendador.iniciar_em_background("reclassificacao") is None:
+        return await _painel(request, db, erro="Já existe uma sincronização ou categorização em andamento.")
+    return await _painel(
+        request, db, mensagem="Reclassificação iniciada: refazendo as categorias da IA com base nas suas manuais."
+    )
+
+
+@router.post("/categorizar/cancelar", response_class=HTMLResponse)
+async def cancelar_categorizacao(request: Request, db: AsyncSession = Depends(get_db)):
+    if not agendador.solicitar_cancelamento_categorizacao():
+        return await _painel(request, db, erro="Nenhuma categorização em andamento.")
+    return await _painel(request, db, mensagem="Cancelamento solicitado: para após a transação atual.")

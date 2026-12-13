@@ -1,6 +1,6 @@
 <!-- Painel de sincronização automática Pluggy + categorização por IA -->
 <div id="sincronizacao-painel"
-    {% if rodando %}hx-get="{{ request.scope.root_path }}/sincronizacao/painel?acompanhando=1" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}
+    {% if rodando %}hx-get="{{ request.scope.root_path }}/sincronizacao/painel?acompanhando=1" hx-trigger="every {{ '2s' if rodando == 'categorizacao' else '5s' }}" hx-swap="outerHTML"{% endif %}
     class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5 space-y-4">
     <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -18,10 +18,25 @@
                 Sincronizar agora
             </button>
             <button type="button" hx-post="{{ request.scope.root_path }}/sincronizacao/categorizar"
-                hx-target="#sincronizacao-painel" hx-swap="outerHTML"
+                hx-target="#sincronizacao-painel" hx-swap="outerHTML" hx-disabled-elt="this"
                 {% if rodando or not ia_habilitada %}disabled{% endif %}
-                class="px-3 py-2 border border-primary-600 text-primary-700 dark:text-primary-300 hover:bg-primary-50 dark:hover:bg-gray-700 disabled:opacity-50 text-sm font-medium rounded-lg transition-colors">
-                🤖 Categorizar pendentes
+                class="group inline-flex items-center gap-2 px-3 py-2 border border-primary-600 text-primary-700 dark:text-primary-300 hover:bg-primary-50 dark:hover:bg-gray-700 disabled:opacity-50 text-sm font-medium rounded-lg transition-colors">
+                {% if rodando == 'categorizacao' %}
+                <span class="h-4 w-4 rounded-full border-2 border-current border-t-transparent animate-spin" aria-hidden="true"></span>
+                Categorizando…
+                {% else %}
+                <span class="hidden group-[.htmx-request]:inline-block h-4 w-4 rounded-full border-2 border-current border-t-transparent animate-spin" aria-hidden="true"></span>
+                <span class="group-[.htmx-request]:hidden">🤖</span> Categorizar pendentes
+                {% endif %}
+            </button>
+            <button type="button" hx-post="{{ request.scope.root_path }}/sincronizacao/reclassificar"
+                hx-target="#sincronizacao-painel" hx-swap="outerHTML" hx-disabled-elt="this"
+                hx-confirm="Refazer a categorização de TODAS as transações que a IA já categorizou (🤖)? As que você categorizou manualmente ficam intactas e servem de base. As que a IA não conseguir decidir ficarão sem categoria."
+                title="Refaz as categorias aplicadas pela IA usando como base só as suas categorizações manuais"
+                {% if rodando or not ia_habilitada %}disabled{% endif %}
+                class="group inline-flex items-center gap-2 px-3 py-2 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50 text-sm font-medium rounded-lg transition-colors">
+                <span class="hidden group-[.htmx-request]:inline-block h-4 w-4 rounded-full border-2 border-current border-t-transparent animate-spin" aria-hidden="true"></span>
+                <span class="group-[.htmx-request]:hidden">♻️</span> Reclassificar IA
             </button>
         </div>
     </div>
@@ -31,7 +46,36 @@
     {% if not pluggy_configurada %}<p class="text-xs text-amber-700 dark:text-amber-400">Pluggy não configurada no servidor: a sincronização será ignorada.</p>{% endif %}
     {% if not ia_habilitada %}<p class="text-xs text-amber-700 dark:text-amber-400">IA desabilitada: transações novas ficarão sem categoria.</p>{% endif %}
 
-    {% if rodando %}
+    {% if rodando == 'categorizacao' and progresso %}
+    <div class="space-y-2" data-progresso-categorizacao>
+        <div class="flex flex-wrap items-baseline justify-between gap-2 text-sm text-gray-700 dark:text-gray-300" role="status" aria-live="polite">
+            <span>🤖 {{ 'Reclassificando' if progresso.reclassificacao else 'Categorizando' }} com IA: <strong>{{ progresso.processadas }}</strong> de <strong>{{ progresso.total }}</strong> transação(ões)</span>
+            <span class="flex items-center gap-3">
+                <span class="font-semibold tabular-nums">{{ progresso.percentual }}%</span>
+                {% if progresso.cancelando %}
+                <span class="text-xs text-amber-700 dark:text-amber-400">Cancelando…</span>
+                {% else %}
+                <button type="button" hx-post="{{ request.scope.root_path }}/sincronizacao/categorizar/cancelar"
+                    hx-target="#sincronizacao-painel" hx-swap="outerHTML" hx-disabled-elt="this"
+                    class="px-2.5 py-1 text-xs font-medium rounded-lg border border-red-300 text-red-700 hover:bg-red-50 dark:border-red-700 dark:text-red-300 dark:hover:bg-red-900/30 disabled:opacity-50 transition-colors">
+                    ✕ Cancelar
+                </button>
+                {% endif %}
+            </span>
+        </div>
+        <div class="h-2.5 w-full rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden"
+            role="progressbar" aria-label="Progresso da categorização"
+            aria-valuemin="0" aria-valuemax="{{ progresso.total }}" aria-valuenow="{{ progresso.processadas }}">
+            <div class="h-full rounded-full bg-primary-600 transition-all duration-700 {% if progresso.processadas == 0 %}animate-pulse{% endif %}"
+                style="width: {{ [progresso.percentual, 3] | max if progresso.total else 100 }}%"></div>
+        </div>
+        <p class="text-xs text-gray-500 dark:text-gray-400">
+            ✅ {{ progresso.categorizadas }} categorizada(s) · ❔ {{ progresso.sem_categoria }} sem categoria (baixa confiança)
+            {% if progresso.cancelando %} · aguardando a resposta atual da IA para parar (o que já foi categorizado é mantido)
+            {% elif progresso.eta %} · ⏱️ ~{{ progresso.eta }} restante(s){% elif progresso.processadas == 0 and progresso.total %} · aguardando a primeira resposta da IA…{% endif %}
+        </p>
+    </div>
+    {% elif rodando %}
     <p class="text-sm text-gray-700 dark:text-gray-300" role="status" aria-live="polite">
         ⏳ {% if rodando == 'sync' %}Sincronizando transações...{% else %}Categorizando transações pendentes...{% endif %}
     </p>
@@ -94,6 +138,7 @@
                 {% else %}
                 {{ resumo.novas }} nova(s), {{ resumo.conciliadas }} conciliada(s), {{ resumo.categorizadas }} categorizada(s) pela IA
                 {% if resumo.sem_categoria %}, {{ resumo.sem_categoria }} sem categoria{% endif %}
+                {% if resumo.contas_novas %}, {{ resumo.contas_novas }} conta(s)/cartão(ões) novo(s) do banco conectado{% endif %}
                 {% if resumo.erros %}, {{ resumo.erros }} conta(s) com erro{% endif %}
                 {% if resumo.ia_indisponivel %} — IA indisponível{% endif %}
                 {% endif %}
@@ -106,7 +151,8 @@
     <ul class="text-xs text-gray-500 dark:text-gray-400 space-y-0.5">
         {% for item in resumo.contas %}
         <li>
-            {% if item.erro %}⚠️ Conta #{{ item.conta_id }}: {{ item.erro }}
+            {% if item.erro %}⚠️ {{ item.conta or ('Conta #' ~ item.conta_id) }}: {{ item.erro }}
+            {% elif item.importacao_inicial %}{{ item.conta }}: importação inicial, {{ item.importadas }} transação(ões) — use “Categorizar pendentes” para classificá-las
             {% else %}{{ item.conta }}: {{ item.novas }} nova(s), {{ item.conciliadas }} conciliada(s){% endif %}
         </li>
         {% endfor %}
@@ -115,8 +161,8 @@
 
     {% if ultima_categorizacao %}
     <p class="text-xs text-gray-500 dark:text-gray-400">
-        Última categorização de pendentes: {{ ultima_categorizacao.categorizadas }} categorizada(s),
-        {{ ultima_categorizacao.sem_categoria }} sem categoria{% if ultima_categorizacao.ia_indisponivel %} — IA indisponível{% endif %}.
+        Última {{ 'reclassificação (IA)' if ultima_categorizacao.reclassificacao else 'categorização de pendentes' }}: {{ ultima_categorizacao.categorizadas }} categorizada(s),
+        {{ ultima_categorizacao.sem_categoria }} sem categoria{% if ultima_categorizacao.ia_indisponivel %} — IA indisponível{% endif %}{% if ultima_categorizacao.cancelada %} — cancelada ({{ ultima_categorizacao.restantes }} ainda pendente(s)){% endif %}.
     </p>
     {% endif %}
 </div>

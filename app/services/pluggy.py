@@ -1,6 +1,7 @@
 import httpx
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from typing import NamedTuple
 from uuid import UUID
 
 from sqlalchemy import func, select, update
@@ -8,10 +9,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.models.conta import Conta
+from app.models.conta import Conta, GrupoConta, TipoConta
 from app.models.transacao import StatusTransacao, Transacao
 from app.schemas.conciliacao import LinhaExtrato
 from app.services.conciliacao import _match_fuzzy
+from app.services.transferencias import eh_pagamento_fatura_cartao, marcar_transferencias
+
+# Tipo de conta Pluggy aceito para cada tipo de subconta
+TIPO_PLUGGY = {TipoConta.CORRENTE: "BANK", TipoConta.CARTAO: "CREDIT"}
 
 
 class PluggyError(Exception):
@@ -50,33 +55,131 @@ async def criar_connect_token(client_user_id: str | None) -> str:
         raise PluggyError from exc
 
 
+def _data_iso(valor) -> date | None:
+    if not isinstance(valor, str) or not valor:
+        return None
+    try:
+        return datetime.fromisoformat(valor.replace("Z", "+00:00")).date()
+    except ValueError:
+        return None
+
+
+def _dados_cartao(account: dict) -> dict:
+    """Campos do cartão a partir da conta Pluggy (CREDIT): fatura em aberto, limites e datas."""
+    credit = account.get("creditData") or {}
+    if not isinstance(credit, dict):
+        credit = {}
+    dados = {}
+
+    def _monetario(chave, valor):
+        try:
+            dados[chave] = _valor_monetario(valor)
+        except (ValueError, InvalidOperation):
+            pass
+
+    if account.get("balance") is not None:
+        _monetario("fatura_aberta", account["balance"])
+    if credit.get("creditLimit") is not None:
+        _monetario("limite", credit["creditLimit"])
+    if credit.get("availableCreditLimit") is not None:
+        _monetario("limite_disponivel", credit["availableCreditLimit"])
+    fechamento = _data_iso(credit.get("balanceCloseDate"))
+    vencimento = _data_iso(credit.get("balanceDueDate"))
+    if fechamento:
+        dados["fatura_fechamento"] = fechamento
+        dados["dia_fechamento"] = fechamento.day
+    if vencimento:
+        dados["fatura_vencimento"] = vencimento
+        dados["dia_vencimento"] = vencimento.day
+    numero = account.get("number")
+    if isinstance(numero, str) and numero.strip():
+        dados["final_cartao"] = numero.strip()[-4:]
+    return dados
+
+
+def _tipo_conta_pluggy(account: dict) -> TipoConta | None:
+    if account.get("currencyCode") != "BRL":
+        return None
+    if account.get("type") == "BANK":
+        return TipoConta.CORRENTE
+    if account.get("type") == "CREDIT" and account.get("subtype", "CREDIT_CARD") == "CREDIT_CARD":
+        return TipoConta.CARTAO
+    return None
+
+
+async def _nome_conector(get_json, item_id: str) -> str | None:
+    try:
+        nome = (await get_json(f"/items/{item_id}"))["connector"]["name"]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return nome.strip()[:100] if isinstance(nome, str) and nome.strip() else None
+
+
+async def _grupo_do_item(db: AsyncSession, item_id: str, nome: str, contas_existentes: list[Conta]) -> GrupoConta:
+    """Grupo (conta pai) do item Pluggy: existente, adotado de uma subconta já importada ou novo."""
+    grupo = (await db.execute(select(GrupoConta).where(GrupoConta.pluggy_item_id == item_id))).scalar_one_or_none()
+    if grupo is not None:
+        return grupo
+    for conta in contas_existentes:
+        candidato = await db.get(GrupoConta, conta.grupo_id) if conta.grupo_id else None
+        if candidato is not None and candidato.pluggy_item_id is None:
+            candidato.pluggy_item_id = item_id
+            return candidato
+    grupo = GrupoConta(nome=nome, pluggy_item_id=item_id)
+    db.add(grupo)
+    await db.flush()
+    return grupo
+
+
+async def vincular_item(db: AsyncSession, conta: Conta, item_id: str) -> None:
+    """
+    Garante que a subconta esteja no grupo do item Pluggy: grava o item no grupo atual ou,
+    se outro grupo já representa o item, move a subconta para lá e apaga o grupo antigo vazio.
+    """
+    if not item_id:
+        return
+    atual = await db.get(GrupoConta, conta.grupo_id) if conta.grupo_id else None
+    if atual is not None and atual.pluggy_item_id == item_id:
+        return
+    destino = (await db.execute(select(GrupoConta).where(GrupoConta.pluggy_item_id == item_id))).scalar_one_or_none()
+    if destino is None:
+        if atual is not None and atual.pluggy_item_id is None:
+            atual.pluggy_item_id = item_id
+            await db.flush()
+        return
+    if atual is not None and atual.pluggy_item_id is not None:
+        return
+    conta.grupo_id = destino.id
+    await db.flush()
+    if atual is not None:
+        restantes = (await db.execute(select(Conta.id).where(Conta.grupo_id == atual.id).limit(1))).first()
+        if restantes is None:
+            await db.delete(atual)
+            await db.flush()
+
+
 async def importar_contas(item_id: str, db: AsyncSession) -> dict[str, int]:
-    settings = get_settings()
+    """
+    Importa as contas bancárias (BANK) e cartões de crédito (CREDIT) em reais de um item Pluggy,
+    agrupando-as sob uma conta pai (GrupoConta) do item.
+    """
     contas = {}
     ignoradas = 0
+    nome_grupo = None
 
     try:
         async with httpx.AsyncClient(base_url="https://api.pluggy.ai", timeout=10.0) as client:
-            auth_response = await client.post(
-                "/auth",
-                json={"clientId": settings.PLUGGY_CLIENT_ID, "clientSecret": settings.PLUGGY_CLIENT_SECRET},
-            )
-            auth_response.raise_for_status()
-            api_key = auth_response.json()["apiKey"]
+            get_json = _cliente_json(client, await _autenticar(client))
             page = 1
             while True:
-                response = await client.get(
-                    "/accounts", headers={"X-API-KEY": api_key},
-                    params={"itemId": item_id, "type": "BANK", "page": page},
-                )
-                response.raise_for_status()
-                data = response.json()
+                data = await get_json("/accounts", {"itemId": item_id, "page": page})
                 results = data["results"]
                 total_pages = data["totalPages"]
                 if not isinstance(results, list) or not isinstance(total_pages, int) or total_pages < 0:
                     raise ValueError("Invalid accounts response")
                 for account in results:
-                    if account.get("type") != "BANK" or account.get("currencyCode") != "BRL":
+                    tipo = _tipo_conta_pluggy(account)
+                    if tipo is None:
                         ignoradas += 1
                         continue
                     account_id = account["id"]
@@ -86,21 +189,68 @@ async def importar_contas(item_id: str, db: AsyncSession) -> dict[str, int]:
                             or not isinstance(name, str) or not name.strip()
                             or not balance.is_finite() or abs(balance) > Decimal("9999999999.99")):
                         raise ValueError("Invalid account")
-                    contas[account_id] = (name.strip()[:100], balance)
+                    extras = _dados_cartao(account) if tipo == TipoConta.CARTAO else {}
+                    contas[account_id] = (name.strip()[:100], balance, tipo, extras)
                 if page >= total_pages:
                     break
                 page += 1
+            if contas:
+                nome_grupo = await _nome_conector(get_json, item_id)
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, InvalidOperation) as exc:
         raise PluggyError from exc
 
-    existing = set((await db.execute(
-        select(Conta.pluggy_account_id).where(Conta.pluggy_account_id.in_(contas))
-    )).scalars().all())
-    for account_id, (name, balance) in contas.items():
-        if account_id not in existing:
-            db.add(Conta(nome=name, saldo_inicial=balance, pluggy_account_id=account_id))
+    if not contas:
+        return {"importadas": 0, "existentes": 0, "ignoradas": ignoradas}
+
+    existentes = {
+        c.pluggy_account_id: c for c in (await db.execute(
+            select(Conta).where(Conta.pluggy_account_id.in_(contas))
+        )).scalars().all()
+    }
+    primeira = next(iter(contas.values()))
+    grupo = await _grupo_do_item(db, item_id, nome_grupo or primeira[0], list(existentes.values()))
+    novas: list[Conta] = []
+    vinculadas = 0
+    for account_id, (name, balance, tipo, extras) in contas.items():
+        conta = existentes.get(account_id)
+        if conta is None:
+            saldo_inicial = balance if tipo == TipoConta.CORRENTE else Decimal("0")
+            conta = await _subconta_manual(db, grupo.id, tipo)
+            if conta is not None:
+                # Subconta cadastrada à mão no banco conectado: passa a ser a da Pluggy (mantém o nome)
+                conta.pluggy_account_id = account_id
+                conta.saldo_inicial = saldo_inicial
+                vinculadas += 1
+            else:
+                conta = Conta(nome=name, grupo_id=grupo.id, tipo=tipo, saldo_inicial=saldo_inicial,
+                              pluggy_account_id=account_id)
+                db.add(conta)
+            for chave, valor in extras.items():
+                setattr(conta, chave, valor)
+            await db.flush()
+            novas.append(conta)
+            continue
+        await vincular_item(db, conta, item_id)
+        for chave, valor in extras.items():
+            setattr(conta, chave, valor)
     await db.flush()
-    return {"importadas": len(contas) - len(existing), "existentes": len(existing), "ignoradas": ignoradas}
+    resumo = {"importadas": len(novas), "existentes": len(existentes), "ignoradas": ignoradas,
+              "conta_ids": [c.id for c in novas]}
+    if vinculadas:
+        resumo["vinculadas"] = vinculadas
+    return resumo
+
+
+async def _subconta_manual(db: AsyncSession, grupo_id: int, tipo: TipoConta) -> Conta | None:
+    """Subconta do grupo, do mesmo tipo, sem vínculo Pluggy e sem lançamentos (a mais antiga)."""
+    return (await db.execute(
+        select(Conta).where(
+            Conta.grupo_id == grupo_id,
+            Conta.tipo == tipo,
+            Conta.pluggy_account_id.is_(None),
+            ~select(Transacao.id).where(Transacao.conta_id == Conta.id).exists(),
+        ).order_by(Conta.id).limit(1)
+    )).scalar_one_or_none()
 
 
 def _valor_monetario(valor) -> Decimal:
@@ -136,10 +286,36 @@ def _cliente_json(client: httpx.AsyncClient, headers: dict[str, str]):
     return get_json
 
 
-async def _listar_transacoes(get_json, account_id: str, referencia: date, filtros: dict | None = None):
+class LancamentoPluggy(NamedTuple):
+    descricao: str
+    valor: Decimal  # convenção do app: negativo = saída/gasto
+    data: date
+    pendente: bool = False
+    operation_type: str | None = None
+    parcela_atual: int | None = None
+    total_parcelas: int | None = None
+
+
+def _parcelas(transaction: dict) -> tuple[int | None, int | None]:
+    meta = transaction.get("creditCardMetadata")
+    if not isinstance(meta, dict):
+        return None, None
+    atual, total = meta.get("installmentNumber"), meta.get("totalInstallments")
+    if (isinstance(atual, int) and isinstance(total, int) and not isinstance(atual, bool)
+            and not isinstance(total, bool) and 1 <= atual <= total and total > 1):
+        return atual, total
+    return None, None
+
+
+async def _listar_transacoes(
+    get_json, account_id: str, referencia: date, filtros: dict | None = None, cartao: bool = False
+):
     """
     Lê /v2/transactions (cursor) e valida cada transação.
-    Retorna (transacoes {id: (descricao, valor, data)}, categorias {id: categoria Pluggy}, pendentes, futuras).
+    Retorna (transacoes {id: LancamentoPluggy}, categorias {id: categoria Pluggy}, pendentes, futuras).
+
+    Conta corrente: ignora PENDING e datas futuras (só contadas).
+    Cartão: o sinal é invertido (na Pluggy, positivo = gasto); PENDING e parcelas futuras são incluídas.
     """
     transacoes = {}
     categorias = {}
@@ -158,27 +334,40 @@ async def _listar_transacoes(get_json, account_id: str, referencia: date, filtro
             status = transaction["status"]
             if status == "PENDING":
                 pendentes += 1
-                continue
-            if status != "POSTED" or transaction["currencyCode"] != "BRL":
+                if not cartao:
+                    continue
+            elif status != "POSTED":
+                raise ValueError("Unsupported transaction")
+            if transaction["currencyCode"] == "BRL":
+                bruto = transaction["amount"]
+            elif cartao and transaction.get("amountInAccountCurrency") is not None:
+                bruto = transaction["amountInAccountCurrency"]
+            else:
                 raise ValueError("Unsupported transaction")
             instante = datetime.fromisoformat(transaction["date"].replace("Z", "+00:00"))
             if instante.tzinfo is None:
                 raise ValueError("Transaction date has no timezone")
             data_operacao = instante.astimezone(timezone.utc).date()
-            if data_operacao > referencia:
+            if data_operacao > referencia and not cartao:
                 futuras += 1
                 continue
             transaction_id = transaction["id"]
             descricao = transaction["description"]
-            valor = _valor_monetario(transaction["amount"])
+            valor = _valor_monetario(bruto)
             tipo = transaction["type"]
             if (not isinstance(transaction_id, str) or not 0 < len(transaction_id) <= 100
                     or not isinstance(descricao, str) or not descricao.strip()
                     or tipo not in ("DEBIT", "CREDIT")
-                    or (tipo == "DEBIT" and valor > 0) or (tipo == "CREDIT" and valor < 0)
+                    or (not cartao and ((tipo == "DEBIT" and valor > 0) or (tipo == "CREDIT" and valor < 0)))
                     or transaction_id in transacoes):
                 raise ValueError("Invalid transaction")
-            transacoes[transaction_id] = (descricao.strip()[:255], valor, data_operacao)
+            operation_type = transaction.get("operationType")
+            parcela, total = _parcelas(transaction) if cartao else (None, None)
+            transacoes[transaction_id] = LancamentoPluggy(
+                descricao.strip()[:255], -valor if cartao else valor, data_operacao,
+                status == "PENDING", operation_type if isinstance(operation_type, str) else None,
+                parcela, total,
+            )
             categoria = transaction.get("category")
             if isinstance(categoria, str) and categoria.strip():
                 categorias[transaction_id] = categoria.strip()[:100]
@@ -200,6 +389,37 @@ async def _listar_transacoes(get_json, account_id: str, referencia: date, filtro
     else:
         raise ValueError("Too many pages")
     return transacoes, categorias, pendentes, futuras
+
+
+def _nova_transacao(
+    conta: Conta, transaction_id: str, lanc: LancamentoPluggy, referencia: date, categoria_banco: str | None = None
+) -> Transacao:
+    """Transação a partir de um lançamento Pluggy: futura = Projetada; cartão marca pagamento de fatura."""
+    executada = lanc.data <= referencia
+    return Transacao(
+        conta_id=conta.id, descricao=lanc.descricao, descricao_banco=lanc.descricao,
+        valor_previsto=lanc.valor, valor_realizado=lanc.valor if executada else None,
+        data_vencimento=lanc.data, data_pagamento=lanc.data if executada else None,
+        status=StatusTransacao.EXECUTADA if executada else StatusTransacao.PROJETADA,
+        pluggy_transaction_id=transaction_id, pluggy_pendente=lanc.pendente, categoria_banco=categoria_banco,
+        parcela_atual=lanc.parcela_atual, total_parcelas=lanc.total_parcelas,
+        transferencia=conta.is_cartao and eh_pagamento_fatura_cartao(
+            lanc.descricao, float(lanc.valor), lanc.operation_type
+        ),
+    )
+
+
+def _validar_account(account: dict, conta: Conta, account_id: str) -> None:
+    esperado = TIPO_PLUGGY[conta.tipo]
+    if account["id"] != account_id or account["type"] != esperado or account["currencyCode"] != "BRL":
+        if conta.is_cartao:
+            raise PluggyImportConflict("Conta Pluggy deve ser cartao de credito e em reais")
+        raise PluggyImportConflict("Conta Pluggy deve ser bancaria e em reais")
+
+
+def _aplicar_dados_cartao(conta: Conta, account: dict) -> None:
+    for chave, valor in _dados_cartao(account).items():
+        setattr(conta, chave, valor)
 
 
 async def importar_transacoes_demo(conta_id: int, db: AsyncSession) -> dict:
@@ -226,8 +446,7 @@ async def importar_transacoes_demo(conta_id: int, db: AsyncSession) -> dict:
             get_json = _cliente_json(client, await _autenticar(client))
 
             account = await get_json(f"/accounts/{account_id}")
-            if account["id"] != account_id or account["type"] != "BANK" or account["currencyCode"] != "BRL":
-                raise PluggyImportConflict("Conta Pluggy deve ser bancaria e em reais")
+            _validar_account(account, conta, account_id)
             item_id = account["itemId"]
             item_id = str(UUID(item_id))
             item = await get_json(f"/items/{item_id}")
@@ -237,12 +456,14 @@ async def importar_transacoes_demo(conta_id: int, db: AsyncSession) -> dict:
             if not account["updatedAt"]:
                 raise ValueError("Missing account update time")
 
-            transacoes, _, pendentes, futuras = await _listar_transacoes(get_json, account_id, referencia)
+            transacoes, categorias, pendentes, futuras = await _listar_transacoes(
+                get_json, account_id, referencia, cartao=conta.is_cartao
+            )
 
             account_after = await get_json(f"/accounts/{account_id}")
             item_after = await get_json(f"/items/{item_id}")
             if (account_after["id"] != account_id or account_after["itemId"] != item_id
-                    or account_after["type"] != "BANK" or account_after["currencyCode"] != "BRL"
+                    or account_after["type"] != account["type"] or account_after["currencyCode"] != "BRL"
                     or account_after["updatedAt"] != account["updatedAt"]
                     or _valor_monetario(account_after["balance"]) != saldo
                     or item_after["lastUpdatedAt"] != item["lastUpdatedAt"]
@@ -253,12 +474,16 @@ async def importar_transacoes_demo(conta_id: int, db: AsyncSession) -> dict:
 
     if not transacoes:
         return {"importadas": 0, "pendentes": pendentes, "futuras": futuras}
-    saldo_inicial = saldo - sum((valor for _, valor, _ in transacoes.values()), Decimal("0"))
+    if conta.is_cartao:
+        # Cartão não tem saldo de caixa: a fatura em aberto fica em fatura_aberta
+        saldo_inicial = Decimal(str(conta.saldo_inicial or 0))
+    else:
+        saldo_inicial = saldo - sum((lanc.valor for lanc in transacoes.values()), Decimal("0"))
     try:
         _valor_monetario(saldo_inicial)
     except (ValueError, InvalidOperation) as exc:
         raise PluggyError from exc
-    historico_inicio = min(data for _, _, data in transacoes.values())
+    historico_inicio = min(lanc.data for lanc in transacoes.values())
     result = await db.execute(
         update(Conta).where(
             Conta.id == conta_id,
@@ -272,18 +497,69 @@ async def importar_transacoes_demo(conta_id: int, db: AsyncSession) -> dict:
     )
     if result.rowcount != 1:
         raise PluggyImportConflict("Conta ja importada ou possui lancamentos existentes")
-    for transaction_id, (descricao, valor, data_operacao) in transacoes.items():
-        db.add(Transacao(
-            conta_id=conta_id, descricao=descricao, descricao_banco=descricao,
-            valor_previsto=valor, valor_realizado=valor, data_vencimento=data_operacao,
-            data_pagamento=data_operacao, status=StatusTransacao.EXECUTADA,
-            pluggy_transaction_id=transaction_id,
-        ))
+    await vincular_item(db, conta, item_id)
+    if conta.is_cartao:
+        _aplicar_dados_cartao(conta, account)
+    criadas = [
+        _nova_transacao(conta, tid, lanc, referencia, categorias.get(tid)) for tid, lanc in transacoes.items()
+    ]
+    db.add_all(criadas)
     try:
         await db.flush()
     except IntegrityError as exc:
         raise PluggyImportConflict("Transacoes ja cadastradas") from exc
-    return {"importadas": len(transacoes), "pendentes": pendentes, "futuras": futuras}
+    transferencias = sum(1 for t in criadas if t.transferencia)
+    transferencias += await marcar_transferencias(db, {t.id for t in criadas})
+    resumo = {"importadas": len(transacoes), "pendentes": pendentes, "futuras": futuras}
+    if transferencias:
+        resumo["transferencias"] = transferencias
+    return resumo
+
+
+async def _substituir_pendentes(
+    db: AsyncSession, conta: Conta, transacoes: dict[str, LancamentoPluggy], desde: date
+) -> dict[tuple[str, Decimal], tuple]:
+    """
+    Remove lançamentos pendentes do cartão que sumiram da Pluggy na janela (viraram POSTED com outro id
+    ou foram cancelados). Devolve {(descricao, valor): (categoria_id, confianca, transferencia)} para que a
+    versão postada herde a classificação.
+    """
+    sumidas = (await db.execute(
+        select(Transacao).where(
+            Transacao.conta_id == conta.id,
+            Transacao.pluggy_pendente.is_(True),
+            Transacao.data_vencimento >= desde,
+            Transacao.pluggy_transaction_id.is_not(None),
+            Transacao.pluggy_transaction_id.not_in(list(transacoes) or [""]),
+        )
+    )).scalars().all()
+    herdar = {}
+    for t in sumidas:
+        if t.categoria_id is not None or t.transferencia:
+            chave = (t.descricao_banco or t.descricao, Decimal(str(t.valor_previsto)).quantize(Decimal("0.01")))
+            herdar[chave] = (t.categoria_id, t.categoria_confianca, t.transferencia)
+        await db.delete(t)
+    if sumidas:
+        await db.flush()
+    return herdar
+
+
+async def _atualizar_existentes(db: AsyncSession, transacoes: dict[str, LancamentoPluggy], referencia: date) -> None:
+    """Lançamentos do cartão já gravados: pendente → postado e projetada → executada quando a data chega."""
+    ids = list(transacoes)
+    for inicio in range(0, len(ids), 500):
+        for t in (await db.execute(
+            select(Transacao).where(Transacao.pluggy_transaction_id.in_(ids[inicio:inicio + 500]))
+        )).scalars().all():
+            lanc = transacoes[t.pluggy_transaction_id]
+            t.pluggy_pendente = lanc.pendente
+            if t.status == StatusTransacao.PROJETADA and lanc.data <= referencia:
+                t.status = StatusTransacao.EXECUTADA
+                t.valor_realizado = lanc.valor
+                t.data_pagamento = lanc.data
+            elif t.status == StatusTransacao.PROJETADA:
+                t.valor_previsto = lanc.valor
+                t.data_vencimento = lanc.data
 
 
 async def sincronizar_conta(
@@ -293,8 +569,10 @@ async def sincronizar_conta(
     Sincronização incremental de uma conta já importada.
     - Lê transações desde (última sync − JANELA_SYNC_DIAS), ignorando as já gravadas (pluggy_transaction_id).
     - Se casar com uma Projetada (fuzzy data/valor), executa a projetada mantendo a categoria dela.
-    - Ajusta saldo_inicial para o saldo calculado bater com o saldo do banco.
-    Retorna (resumo, [(transacao_nova, categoria_pluggy)]) — as novas ficam sem categoria para a IA.
+    - Conta corrente: ajusta saldo_inicial para o saldo calculado bater com o saldo do banco.
+    - Cartão: atualiza fatura/limites, substitui pendentes que mudaram de id e marca pagamentos de fatura.
+    Retorna (resumo, [(transacao_nova, categoria_pluggy)]) — as novas ficam sem categoria para a IA
+    (transferências ficam de fora).
     """
     agora = agora or datetime.now(timezone.utc)
     result = await db.execute(select(Conta).where(Conta.id == conta_id).with_for_update())
@@ -317,11 +595,10 @@ async def sincronizar_conta(
         async with httpx.AsyncClient(base_url="https://api.pluggy.ai", timeout=10.0) as client:
             get_json = _cliente_json(client, await _autenticar(client))
             account = await get_json(f"/accounts/{account_id}")
-            if account["id"] != account_id or account["type"] != "BANK" or account["currencyCode"] != "BRL":
-                raise PluggyImportConflict("Conta Pluggy deve ser bancaria e em reais")
+            _validar_account(account, conta, account_id)
             saldo = _valor_monetario(account["balance"])
             transacoes, categorias, pendentes, futuras = await _listar_transacoes(
-                get_json, account_id, referencia, {"dateFrom": desde.isoformat()}
+                get_json, account_id, referencia, {"dateFrom": desde.isoformat()}, cartao=conta.is_cartao
             )
             account_after = await get_json(f"/accounts/{account_id}")
             if (account_after["updatedAt"] != account["updatedAt"]
@@ -330,6 +607,15 @@ async def sincronizar_conta(
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, InvalidOperation) as exc:
         raise PluggyError from exc
 
+    item_id = account.get("itemId")
+    if isinstance(item_id, str):
+        await vincular_item(db, conta, item_id)
+
+    herdar = {}
+    if conta.is_cartao:
+        herdar = await _substituir_pendentes(db, conta, transacoes, desde)
+        await _atualizar_existentes(db, transacoes, referencia)
+
     ids = list(transacoes)
     existentes = set()
     for inicio in range(0, len(ids), 500):
@@ -337,55 +623,78 @@ async def sincronizar_conta(
             select(Transacao.pluggy_transaction_id).where(Transacao.pluggy_transaction_id.in_(ids[inicio:inicio + 500]))
         )).scalars().all())
 
+    # Completa a categoria do banco nas já gravadas (importadas antes de ela ser persistida)
+    for transaction_id in sorted(existentes & categorias.keys()):
+        await db.execute(
+            update(Transacao).where(
+                Transacao.pluggy_transaction_id == transaction_id, Transacao.categoria_banco.is_(None)
+            ).values(categoria_banco=categorias[transaction_id])
+        )
+
     novas: list[tuple[Transacao, str | None]] = []
+    criadas: list[Transacao] = []
     conciliadas = 0
     pendentes_gravar = sorted(
-        ((tid, dados) for tid, dados in transacoes.items() if tid not in existentes),
-        key=lambda item: (item[1][2], item[0]),
+        ((tid, lanc) for tid, lanc in transacoes.items() if tid not in existentes),
+        key=lambda item: (item[1].data, item[0]),
     )
     try:
-        for transaction_id, (descricao, valor, data_operacao) in pendentes_gravar:
-            sugestao = await _match_fuzzy(
-                db, LinhaExtrato(data=data_operacao, descricao=descricao, valor=float(valor)), conta_id
-            )
-            projetada = await db.get(Transacao, sugestao.transacao_id) if sugestao and sugestao.transacao_id else None
-            if projetada is not None and (projetada.valor_previsto < 0) == (valor < 0):
-                projetada.status = StatusTransacao.EXECUTADA
-                projetada.valor_realizado = valor
-                projetada.data_pagamento = data_operacao
-                projetada.descricao_banco = descricao
-                projetada.pluggy_transaction_id = transaction_id
-                conciliadas += 1
-                await db.flush()
-                continue
-            transacao = Transacao(
-                conta_id=conta_id, descricao=descricao, descricao_banco=descricao,
-                valor_previsto=valor, valor_realizado=valor, data_vencimento=data_operacao,
-                data_pagamento=data_operacao, status=StatusTransacao.EXECUTADA,
-                pluggy_transaction_id=transaction_id,
-            )
+        for transaction_id, lanc in pendentes_gravar:
+            herdado = herdar.pop((lanc.descricao, lanc.valor), None)
+            # Pendentes não conciliam com projetadas do usuário: podem sumir/trocar de id e seriam apagadas
+            if not lanc.pendente and lanc.data <= referencia:
+                sugestao = await _match_fuzzy(
+                    db, LinhaExtrato(data=lanc.data, descricao=lanc.descricao, valor=float(lanc.valor)), conta_id
+                )
+                projetada = await db.get(Transacao, sugestao.transacao_id) if sugestao and sugestao.transacao_id else None
+                if (projetada is not None and projetada.pluggy_transaction_id is None
+                        and (projetada.valor_previsto < 0) == (lanc.valor < 0)):
+                    projetada.status = StatusTransacao.EXECUTADA
+                    projetada.valor_realizado = lanc.valor
+                    projetada.data_pagamento = lanc.data
+                    projetada.descricao_banco = lanc.descricao
+                    projetada.pluggy_transaction_id = transaction_id
+                    projetada.pluggy_pendente = False
+                    projetada.categoria_banco = categorias.get(transaction_id)
+                    conciliadas += 1
+                    await db.flush()
+                    continue
+            transacao = _nova_transacao(conta, transaction_id, lanc, referencia, categorias.get(transaction_id))
+            if herdado is not None:
+                transacao.categoria_id, transacao.categoria_confianca, transacao.transferencia = herdado
             db.add(transacao)
+            criadas.append(transacao)
             novas.append((transacao, categorias.get(transaction_id)))
         await db.flush()
     except IntegrityError as exc:
         raise PluggyImportConflict("Transacoes ja cadastradas") from exc
 
-    soma = (await db.execute(
-        select(func.coalesce(func.sum(func.coalesce(Transacao.valor_realizado, Transacao.valor_previsto)), 0)).where(
-            Transacao.conta_id == conta_id,
-            Transacao.status == StatusTransacao.EXECUTADA,
-            func.coalesce(Transacao.data_pagamento, Transacao.data_vencimento) <= referencia,
-        )
-    )).scalar_one()
-    try:
-        saldo_inicial = _valor_monetario(saldo - Decimal(str(soma)).quantize(Decimal("0.01")))
-    except (ValueError, InvalidOperation) as exc:
-        raise PluggyError from exc
-    conta.saldo_inicial = saldo_inicial
+    transferencias = sum(1 for t in criadas if t.transferencia)
+    if criadas:
+        transferencias += await marcar_transferencias(db, {t.id for t in criadas})
+    novas = [(t, cat) for t, cat in novas if not t.transferencia and t.categoria_id is None]
+
+    if conta.is_cartao:
+        _aplicar_dados_cartao(conta, account)
+    else:
+        soma = (await db.execute(
+            select(func.coalesce(func.sum(func.coalesce(Transacao.valor_realizado, Transacao.valor_previsto)), 0)).where(
+                Transacao.conta_id == conta_id,
+                Transacao.status == StatusTransacao.EXECUTADA,
+                func.coalesce(Transacao.data_pagamento, Transacao.data_vencimento) <= referencia,
+            )
+        )).scalar_one()
+        try:
+            saldo_inicial = _valor_monetario(saldo - Decimal(str(soma)).quantize(Decimal("0.01")))
+        except (ValueError, InvalidOperation) as exc:
+            raise PluggyError from exc
+        conta.saldo_inicial = saldo_inicial
     conta.pluggy_ultima_sync = agora
     await db.flush()
     resumo = {
         "conta_id": conta_id, "conta": conta.nome, "novas": len(novas), "conciliadas": conciliadas,
         "pendentes": pendentes, "futuras": futuras, "saldo_banco": float(saldo),
     }
+    if transferencias:
+        resumo["transferencias"] = transferencias
     return resumo, novas

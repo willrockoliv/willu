@@ -7,6 +7,12 @@ import json
 import pytest
 import httpx
 from datetime import date
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from app.models.conta import Conta, GrupoConta, TipoConta
+from tests.conftest import async_session_test
 
 
 class TestPluggyAPI:
@@ -260,19 +266,32 @@ class TestPluggyAPI:
         assert "Nenhuma conta cadastrada" in (await client.get("/contas/lista")).text
 
     @pytest.mark.asyncio
-    async def test_importacao_ignora_moedas_e_cartoes(self, client, monkeypatch):
+    async def test_importacao_agrupa_corrente_e_cartao_e_ignora_outras_moedas(self, client, monkeypatch):
+        from decimal import Decimal
+        from sqlalchemy import select
         from app.config import get_settings
+        from app.models.conta import Conta, GrupoConta, TipoConta
         from app.services import pluggy
+        from tests.conftest import async_session_test
 
         monkeypatch.setattr(get_settings(), "PLUGGY_CLIENT_ID", "test-client-id")
         monkeypatch.setattr(get_settings(), "PLUGGY_CLIENT_SECRET", "test-client-secret")
+        item_id = "00000000-0000-4000-8000-000000000001"
 
         def responder(request):
             if request.url.path == "/auth":
                 return httpx.Response(200, json={"apiKey": "test-api-key"})
+            if request.url.path == f"/items/{item_id}":
+                return httpx.Response(200, json={"connector": {"name": "Nubank"}})
+            assert "type" not in request.url.params
             return httpx.Response(200, json={"totalPages": 1, "results": [
                 {"id": "usd", "name": "Conta USD", "balance": 100, "currencyCode": "USD", "type": "BANK"},
-                {"id": "credit", "name": "Cartao", "balance": 100, "currencyCode": "BRL", "type": "CREDIT"},
+                {"id": "loan", "name": "Empréstimo", "balance": 100, "currencyCode": "BRL", "type": "CREDIT", "subtype": "LOAN"},
+                {"id": "bank", "name": "Conta Corrente", "balance": 500, "currencyCode": "BRL", "type": "BANK"},
+                {"id": "credit", "name": "Ultravioleta", "balance": 320.5, "currencyCode": "BRL", "type": "CREDIT",
+                 "subtype": "CREDIT_CARD", "number": "1234",
+                 "creditData": {"creditLimit": 5000, "availableCreditLimit": 4679.5,
+                                "balanceCloseDate": "2026-04-03T00:00:00Z", "balanceDueDate": "2026-04-10T00:00:00Z"}},
             ]})
 
         async_client = httpx.AsyncClient
@@ -280,11 +299,20 @@ class TestPluggyAPI:
             pluggy.httpx, "AsyncClient",
             lambda **kwargs: async_client(transport=httpx.MockTransport(responder), **kwargs),
         )
-        response = await client.post(
-            "/api/pluggy/importar-contas", json={"itemId": "00000000-0000-4000-8000-000000000001"}
-        )
-        assert response.json() == {"importadas": 0, "existentes": 0, "ignoradas": 2}
-        assert "Nenhuma conta cadastrada" in (await client.get("/contas/lista")).text
+        response = await client.post("/api/pluggy/importar-contas", json={"itemId": item_id})
+        assert response.json() == {"importadas": 2, "existentes": 0, "ignoradas": 2}
+        async with async_session_test() as session:
+            grupos = (await session.execute(select(GrupoConta))).scalars().all()
+            assert [(g.nome, g.pluggy_item_id) for g in grupos] == [("Nubank", item_id)]
+            contas = {c.pluggy_account_id: c for c in (await session.execute(select(Conta))).scalars().all()}
+            assert {c.grupo_id for c in contas.values()} == {grupos[0].id}
+            assert contas["bank"].tipo == TipoConta.CORRENTE and contas["bank"].saldo_inicial == Decimal("500.00")
+            cartao = contas["credit"]
+            assert cartao.tipo == TipoConta.CARTAO and cartao.saldo_inicial == Decimal("0.00")
+            assert cartao.fatura_aberta == Decimal("320.50") and cartao.limite == Decimal("5000.00")
+            assert cartao.limite_disponivel == Decimal("4679.50") and cartao.final_cartao == "1234"
+            assert (cartao.dia_fechamento, cartao.dia_vencimento) == (3, 10)
+            assert cartao.fatura_vencimento == date(2026, 4, 10)
 
     @pytest.mark.asyncio
     async def test_importar_contas_sem_duplicar(self, client, monkeypatch):
@@ -299,10 +327,11 @@ class TestPluggyAPI:
         def responder(request):
             if request.url.path == "/auth":
                 return httpx.Response(200, json={"apiKey": "test-api-key"})
+            if request.url.path.startswith("/items/"):
+                return httpx.Response(200, json={"connector": {"name": "Banco"}})
             assert request.url.path == "/accounts"
             assert request.headers["X-API-KEY"] == "test-api-key"
             assert request.url.params["itemId"] == "00000000-0000-4000-8000-000000000001"
-            assert request.url.params["type"] == "BANK"
             account_requests.append(request.url.params["page"])
             if request.url.params["page"] == "1":
                 return httpx.Response(200, json={"totalPages": 2, "results": [
@@ -326,7 +355,10 @@ class TestPluggyAPI:
         assert second.json() == {"importadas": 0, "existentes": 2, "ignoradas": 0}
         assert account_requests == ["1", "2", "1", "2"]
         listing = await client.get("/contas/lista")
-        assert listing.text.count('>Conta Corrente</h3>') == 2
+        # manual: conta pai "Conta Corrente" (h2); importada: subconta "Conta Corrente" (h3) no grupo "Banco"
+        assert '>Conta Corrente</h2>' in listing.text
+        assert listing.text.count('>Conta Corrente</h3>') == 1
+        assert '>Banco</h2>' in listing.text
         assert "42.00" in listing.text
         assert "125.50" in listing.text
         assert "200.00" in listing.text
@@ -983,3 +1015,90 @@ class TestImportacaoAPI:
         )
         assert response.status_code == 200
         # Deve conter mensagem de erro
+
+
+# ───────────────────────────── Contas pai / subcontas ─────────────────────────────
+
+
+class TestContasHierarquia:
+    def test_form_converte_campos_e_valida_dia(self):
+        from app.services.contas import dados_conta_form_sync
+
+        dados = dados_conta_form_sync({
+            "nome": " Nubank ", "tipo": "Cartão de crédito", "grupo_id": "2",
+            "limite": "1500,50", "dia_fechamento": "3", "dia_vencimento": "",
+        })
+        assert dados == {
+            "nome": "Nubank", "tipo": TipoConta.CARTAO, "grupo_id": 2,
+            "limite": 1500.5, "dia_fechamento": 3, "dia_vencimento": None,
+        }
+        with pytest.raises(ValueError):
+            dados_conta_form_sync({"dia_vencimento": "40"})
+
+    @pytest.mark.asyncio
+    async def test_cria_pai_com_subcontas(self, client):
+        r = await client.post("/contas/", data={"nome": "Nubank", "saldo_inicial": "1000"})
+        assert ">Nubank</h2>" in r.text and ">Conta corrente</h3>" in r.text
+        r = await client.post("/contas/", data={
+            "grupo_id": "1", "tipo": "Cartão de crédito", "limite": "5000",
+            "dia_fechamento": "3", "dia_vencimento": "10",
+        })
+        assert ">Cartão de crédito</h3>" in r.text
+        assert "dia 3" in r.text and "dia 10" in r.text
+        async with async_session_test() as session:
+            contas = (await session.execute(select(Conta).order_by(Conta.id))).scalars().all()
+            assert [(c.grupo_id, c.tipo) for c in contas] == [(1, TipoConta.CORRENTE), (1, TipoConta.CARTAO)]
+            assert contas[1].saldo_inicial == Decimal("0.00") and contas[1].limite == Decimal("5000.00")
+
+    @pytest.mark.asyncio
+    async def test_mover_subconta_remove_pai_vazio(self, client):
+        await client.post("/contas/", data={"nome": "Nubank", "saldo_inicial": "0"})
+        await client.post("/contas/", data={"nome": "Cartão avulso", "tipo": "Cartão de crédito"})
+        r = await client.put("/contas/2", data={"grupo_id": "1", "nome": "Cartão Nubank"})
+        assert ">Cartão Nubank</h3>" in r.text
+        assert "Cartão avulso" not in r.text
+        async with async_session_test() as session:
+            assert [g.id for g in (await session.execute(select(GrupoConta))).scalars()] == [1]
+
+    @pytest.mark.asyncio
+    async def test_excluir_pai_remove_subcontas(self, client):
+        await client.post("/contas/", data={"nome": "Nubank", "saldo_inicial": "0"})
+        await client.post("/contas/", data={"grupo_id": "1", "tipo": "Cartão de crédito"})
+        r = await client.delete("/contas/grupos/1")
+        assert "Nenhuma conta cadastrada" in r.text
+        async with async_session_test() as session:
+            assert (await session.execute(select(Conta))).first() is None
+
+    @pytest.mark.asyncio
+    async def test_dia_invalido_mostra_erro(self, client):
+        r = await client.post("/contas/", data={"nome": "X", "tipo": "Cartão de crédito", "dia_vencimento": "40"})
+        assert r.status_code == 200
+        assert "role=\"alert\"" in r.text
+        assert "Nenhuma conta cadastrada" in r.text
+
+
+class TestTransferenciaManual:
+    @pytest.mark.asyncio
+    async def test_toggle_transferencia_limpa_categoria_e_mostra_subconta(self, client):
+        await client.post("/contas/", data={"nome": "Nubank", "saldo_inicial": "0"})
+        await client.post("/categorias/", data={"nome": "Outros", "tipo": "Despesa", "natureza": "Variável"})
+        hoje = date.today().isoformat()
+        await client.post("/transacoes/", data={
+            "conta_id": "1", "categoria_id": "1", "valor_previsto": "300", "tipo_valor": "despesa",
+            "data_vencimento": hoje, "descricao": "Pgto antecipado", "status": "Executada",
+        })
+        form = await client.get("/transacoes/form/1")
+        assert "Nubank › Conta corrente" in form.text and 'name="transferencia"' in form.text
+
+        await client.put("/transacoes/1", data={"transferencia": ["0", "1"], "categoria_id": "1"})
+        async with async_session_test() as session:
+            from app.models.transacao import Transacao
+            t = await session.get(Transacao, 1)
+            assert t.transferencia is True and t.categoria_id is None
+
+        lista = await client.get("/transacoes/")
+        assert "Nubank › Conta corrente" in lista.text and "Transferência" in lista.text
+
+        await client.put("/transacoes/1", data={"transferencia": "0"})
+        async with async_session_test() as session:
+            assert (await session.get(Transacao, 1)).transferencia is False

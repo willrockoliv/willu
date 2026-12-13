@@ -11,7 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.conta import Conta
+from app.services.contas import listar_contas
+from app.services.dashboard import resumos_cartoes
 from app.models.transacao import Transacao, StatusTransacao
 
 MESES_RESUMO = 3
@@ -35,20 +36,29 @@ def montar_contexto_sync(
     contas: list[dict], transacoes: list[dict], hoje: date
 ) -> str:
     """
-    contas: [{id, nome, saldo_inicial}]
+    contas: [{id, nome, saldo_inicial, cartao?: bool, fatura?: float}] — cartões não têm saldo,
+            só fatura em aberto.
     transacoes: [{conta_id, descricao, categoria, valor_previsto, valor_realizado,
-                  data_vencimento, data_pagamento, status}] (status: 'Projetada'/'Executada')
+                  data_vencimento, data_pagamento, status, transferencia?}] (status: 'Projetada'/'Executada')
+    Transferências (ex: pagamento de fatura) ficam fora de receitas/despesas.
     """
     inicio = (hoje.replace(day=1) - relativedelta(months=MESES_RESUMO - 1))
     linhas = [f"Hoje: {hoje.strftime('%d/%m/%Y')}"]
 
-    saldos = {c["id"]: float(c["saldo_inicial"] or 0) for c in contas}
+    correntes = [c for c in contas if not c.get("cartao")]
+    cartoes = [c for c in contas if c.get("cartao")]
+    saldos = {c["id"]: float(c["saldo_inicial"] or 0) for c in correntes}
     for t in transacoes:
         if t["status"] == StatusTransacao.EXECUTADA.value and t["conta_id"] in saldos:
             saldos[t["conta_id"]] += float(t["valor_realizado"] or 0)
     linhas.append("Saldos atuais:")
-    for c in contas:
+    for c in correntes:
         linhas.append(f"- {c['nome']}: {_brl(saldos[c['id']])}")
+    if cartoes:
+        linhas.append("Cartões de crédito (fatura em aberto, sai do saldo no vencimento):")
+        for c in cartoes:
+            linhas.append(f"- {c['nome']}: {_brl(float(c.get('fatura') or 0))}")
+    transacoes = [t for t in transacoes if not t.get("transferencia")]
 
     por_mes: dict[str, dict[str, float]] = defaultdict(lambda: {"receitas": 0.0, "despesas": 0.0})
     por_categoria: dict[str, float] = defaultdict(float)
@@ -117,10 +127,15 @@ def montar_mensagens_sync(
 
 async def carregar_contexto(db: AsyncSession, hoje: date | None = None) -> str:
     hoje = hoje or date.today()
-    contas = (await db.execute(select(Conta))).scalars().all()
+    contas = await listar_contas(db)
+    faturas = {r["conta"].id: r["restante"] for r in await resumos_cartoes(db, contas, hoje)}
     transacoes = (await db.execute(select(Transacao).options(selectinload(Transacao.categoria)))).scalars().all()
     return montar_contexto_sync(
-        [{"id": c.id, "nome": c.nome, "saldo_inicial": c.saldo_inicial} for c in contas],
+        [
+            {"id": c.id, "nome": c.nome_completo, "saldo_inicial": c.saldo_inicial,
+             "cartao": c.is_cartao, "fatura": faturas.get(c.id)}
+            for c in contas
+        ],
         [
             {
                 "conta_id": t.conta_id,
@@ -131,6 +146,7 @@ async def carregar_contexto(db: AsyncSession, hoje: date | None = None) -> str:
                 "data_vencimento": t.data_vencimento,
                 "data_pagamento": t.data_pagamento,
                 "status": t.status.value,
+                "transferencia": t.transferencia,
             }
             for t in transacoes
         ],
