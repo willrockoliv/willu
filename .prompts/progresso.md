@@ -1,7 +1,19 @@
 # 📋 Willu — Registro de Progresso
 
-> Última atualização: regras de transferência para transações manuais
+> Última atualização: chat financeiro com tool calling
 > Propósito: Servir de contexto para LLMs nas próximas iterações de desenvolvimento.
+
+## Atualização: Chat financeiro com tools (function calling)
+
+- O chat deixou de receber um resumo fixo de 3 meses. O prompt de sistema traz só data de hoje, nomes de contas e categorias; o modelo consulta os dados via tools do Ollama (`/api/chat` com `tools`).
+- `app/services/chat_tools.py`: `consultar_transacoes` (período obrigatório; filtros opcionais conta, categoria, `descricao_regex`, status, ordem, `incluir_transferencias`), `resumo_por_categoria`, `resumo_mensal`, `listar_contas`, `listar_categorias`. Totais sempre calculados pelo app; até 40 linhas por consulta com aviso de truncamento. Nomes de conta/categoria são casados sem acento/caixa; inexistentes voltam como `{"erro": ...}` listando as opções para o modelo corrigir.
+- Regex aplicada em Python (SQLite dos testes não tem `REGEXP`) sobre descrição e descrição do banco; limite de 100 caracteres e rejeição de quantificadores aninhados (ReDoS).
+- `chat_financeiro.responder`: loop de tool calling (máx. 5 rodadas; a última vai sem tools para forçar resposta final), com sessão de banco própria (o job roda após o request). `ollama.chat_stream` emite eventos (`texto`/`pensando`/`tool_calls`); o semáforo agora é `ollama.reservar_chat()` e cobre a resposta inteira.
+- Jobs do chat expõem `status` (ex.: "Consultando transações (2026-11-01 a 2026-11-30)…") exibido na bolha; o TTL (600 s) passou a contar a partir da conclusão, já que respostas com tools podem passar de 10 min e eram apagadas durante a geração.
+- Novas configs: `OLLAMA_CHAT_NUM_CTX` (8192; antes 2048 fixo). `OLLAMA_CHAT_MODEL`, `OLLAMA_CHAT_NUM_PREDICT` e `OLLAMA_CHAT_NUM_CTX` agora são repassadas pelo docker-compose.
+- Corrigido teste `test_enviar_registra_contexto` (o router não tinha `logger`).
+- ⚠️ Modelos: `qwen2.5:1.5b-instruct` chama tools de forma instável (às vezes só anuncia a consulta, erra filtros). `deepseek-r1:8b` no Ollama 0.40.21 **não recebe as tools** (o template ignora `tools`) e inventa valores — não usar no chat. Preferir modelos com tools nativas (ex.: família qwen3) e aumentar `OLLAMA_CHAT_NUM_PREDICT` para modelos com thinking.
+- Testes: novo `tests/test_chat_tools.py`; suíte com 390 testes passando.
 
 ## Atualização: Logs da aplicação no Docker
 

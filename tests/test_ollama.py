@@ -15,8 +15,8 @@ from app.schemas.conciliacao import LinhaExtrato, SugestaoConciliacao
 from app.services import ollama
 from app.services.chat_financeiro import (
     MAX_HISTORICO,
-    montar_contexto_sync,
     montar_mensagens_sync,
+    montar_sistema_sync,
 )
 from app.services.classificador_llm import (
     MAX_CATEGORIAS_POR_PERGUNTA,
@@ -232,37 +232,14 @@ class TestCategorizarTransacoes:
 
 
 class TestChatContexto:
-    def test_saldo_com_historico_importado(self):
-        contas = [{"id": 1, "nome": "Demo", "saldo_inicial": 1050}]
-        transacoes = [
-            {"conta_id": 1, "descricao": "Compra", "categoria": None,
-             "valor_previsto": -100, "valor_realizado": -100,
-             "data_vencimento": date(2026, 1, 1), "data_pagamento": date(2026, 1, 1),
-             "status": "Executada"},
-            {"conta_id": 1, "descricao": "Receita", "categoria": None,
-             "valor_previsto": 50, "valor_realizado": 50,
-             "data_vencimento": date(2026, 1, 2), "data_pagamento": date(2026, 1, 2),
-             "status": "Executada"},
-        ]
-        contexto = montar_contexto_sync(contas, transacoes, date(2026, 1, 2))
-        assert "Demo: R$ 1.000,00" in contexto
+    def test_sistema_com_data_contas_e_categorias(self):
+        sistema = montar_sistema_sync(date(2026, 12, 14), ["Nubank › Conta corrente"], ["Mercado", "Salário"])
+        assert "Hoje é 2026-12-14 (segunda-feira)" in sistema
+        assert "Contas: Nubank › Conta corrente" in sistema
+        assert "Categorias: Mercado, Salário" in sistema
 
-    def test_contexto_saldo_e_resumo(self):
-        contas = [{"id": 1, "nome": "Nubank", "saldo_inicial": 1000}]
-        trans = [
-            {"conta_id": 1, "descricao": "Mercado", "categoria": "Alimentação",
-             "valor_previsto": -200, "valor_realizado": -200,
-             "data_vencimento": date(2026, 1, 5), "data_pagamento": date(2026, 1, 5),
-             "status": "Executada"},
-            {"conta_id": 1, "descricao": "Aluguel", "categoria": "Moradia",
-             "valor_previsto": -900, "valor_realizado": None,
-             "data_vencimento": date(2026, 2, 5), "data_pagamento": None,
-             "status": "Projetada"},
-        ]
-        ctx = montar_contexto_sync(contas, trans, date(2026, 1, 20))
-        assert "Nubank: R$ 800,00" in ctx
-        assert "Alimentação: R$ 200,00" in ctx
-        assert "Aluguel" in ctx
+    def test_sistema_sem_cadastros(self):
+        assert "Contas: nenhuma cadastrada" in montar_sistema_sync(date(2026, 1, 1), [], [])
 
     def test_historico_truncado_e_sanitizado(self):
         hist = [{"role": "user", "content": f"m{i}"} for i in range(20)]
@@ -330,26 +307,46 @@ class TestChatRotas:
         d = (await client.get("/chat/resposta/naoexiste")).json()
         assert d["concluido"] and "expirada" in d["texto"]
 
+    async def test_enviar_com_tool_consulta_banco(self, client, ollama_on, monkeypatch):
+        from app import database
+        from app.models.conta import Conta
+        from app.models.transacao import StatusTransacao, Transacao
+        from tests.conftest import async_session_test
 
-class TestContextoCartao:
-    def test_cartao_fora_do_saldo_e_transferencia_fora_das_despesas(self):
-        from app.services.chat_financeiro import montar_contexto_sync
+        async with async_session_test() as db:
+            conta = Conta(nome="Nubank", saldo_inicial=0)
+            db.add(conta)
+            await db.flush()
+            db.add(Transacao(conta_id=conta.id, descricao="UBER TRIP", valor_previsto=-42, valor_realizado=-42,
+                             data_vencimento=date(2026, 11, 3), data_pagamento=date(2026, 11, 3),
+                             status=StatusTransacao.EXECUTADA))
+            await db.commit()
+        monkeypatch.setattr(database, "async_session", async_session_test)
 
-        contas = [
-            {"id": 1, "nome": "Nubank › Conta corrente", "saldo_inicial": 1000},
-            {"id": 2, "nome": "Nubank › Cartão de crédito", "saldo_inicial": 0, "cartao": True, "fatura": 350},
-        ]
-        base = {"valor_previsto": 0, "data_vencimento": date(2026, 1, 5),
-                "data_pagamento": date(2026, 1, 5), "status": "Executada", "categoria": None}
-        trans = [
-            {**base, "conta_id": 2, "descricao": "Mercado", "categoria": "Alimentação", "valor_realizado": -350},
-            {**base, "conta_id": 1, "descricao": "Pagamento fatura", "valor_realizado": -200, "transferencia": True},
-        ]
-        ctx = montar_contexto_sync(contas, trans, date(2026, 1, 20))
-        assert "Nubank › Conta corrente: R$ 800,00" in ctx
-        assert "Nubank › Cartão de crédito: R$ 350,00" in ctx
-        assert "despesas R$ 350,00" in ctx
-        assert "Pagamento fatura" not in ctx
+        corpos = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            corpos.append(json.loads(request.content))
+            if len(corpos) == 1:
+                chamada = {"function": {"name": "consultar_transacoes", "arguments": {
+                    "data_inicio": "2026-11-01", "data_fim": "2026-11-30", "descricao_regex": "uber"}}}
+                linhas = [{"message": {"content": "", "tool_calls": [chamada]}, "done": True}]
+            else:
+                linhas = [{"message": {"content": "Você gastou R$ 42,00 com Uber."}, "done": True}]
+            return httpx.Response(200, text="\n".join(json.dumps(d) for d in linhas))
+
+        original = ollama._cliente
+        monkeypatch.setattr(
+            ollama, "_cliente", lambda transport=None, timeout=None: original(httpx.MockTransport(handler))
+        )
+        job = (await client.post("/chat/enviar", json={"pergunta": "quanto gastei com uber em novembro?"})).json()["id"]
+        assert await self._resposta_final(client, job) == "Você gastou R$ 42,00 com Uber."
+        assert "tools" in corpos[0] and "Contas: Nubank" in corpos[0]["messages"][0]["content"]
+        resultado_tool = corpos[1]["messages"][-1]
+        assert resultado_tool["role"] == "tool" and resultado_tool["tool_name"] == "consultar_transacoes"
+        dados = json.loads(resultado_tool["content"])
+        assert dados["quantidade"] == 1 and dados["despesas"] == 42.0
+        assert dados["transacoes"][0]["descricao"] == "UBER TRIP"
 
 
 # ── Dicas, memória manual, grupos por nome e natureza ──

@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
@@ -5,7 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.services import chat_jobs, ollama
-from app.services.chat_financeiro import carregar_contexto, montar_mensagens_sync
+from app.services.chat_financeiro import carregar_sistema, montar_mensagens_sync
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
 templates = Jinja2Templates(directory="app/templates")
@@ -32,8 +36,9 @@ async def enviar(request: Request, db: AsyncSession = Depends(get_db)):
             {"id": chat_jobs.criar_job_pronto("⚠️ O assistente de IA está desabilitado (OLLAMA_ENABLED=false).")}
         )
 
-    contexto = await carregar_contexto(db)
-    mensagens = montar_mensagens_sync(contexto, historico, pergunta)
+    sistema = await carregar_sistema(db)
+    logger.debug("Contexto carregado: %s", sistema)
+    mensagens = montar_mensagens_sync(sistema, historico, pergunta)
     return JSONResponse({"id": chat_jobs.iniciar_job(mensagens)})
 
 

@@ -5,6 +5,7 @@ Um único semáforo garante 1 inferência por vez (servidor com pouca CPU/RAM).
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
 import httpx
@@ -81,12 +82,26 @@ async def decidir(
         raise OllamaIndisponivel(str(exc)) from exc
 
 
+@asynccontextmanager
+async def reservar_chat() -> AsyncIterator[None]:
+    """Reserva o modelo para uma resposta inteira (várias chamadas quando há tools)."""
+    sem = get_semaforo()
+    if sem.locked():
+        raise OllamaIndisponivel("Modelo ocupado, tente novamente em instantes")
+    async with sem:
+        yield
+
+
 async def chat_stream(
     mensagens: list[dict],
+    tools: list[dict] | None = None,
     modelo: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> AsyncIterator[str]:
-    """Chamada streaming; gera pedaços de texto. Levanta OllamaIndisponivel em falhas."""
+) -> AsyncIterator[tuple[str, str | list]]:
+    """
+    Chamada streaming (sem semáforo: envolva com `reservar_chat`). Gera eventos
+    ("texto", str), ("pensando", str) e ("tool_calls", list). Levanta OllamaIndisponivel em falhas.
+    """
     s = get_settings()
     if not s.OLLAMA_ENABLED:
         raise OllamaIndisponivel("Ollama desabilitado")
@@ -98,25 +113,29 @@ async def chat_stream(
         "options": {
             "temperature": 0.3,
             "num_predict": s.OLLAMA_CHAT_NUM_PREDICT,
-            "num_ctx": 2048,
+            "num_ctx": s.OLLAMA_CHAT_NUM_CTX,
         },
     }
-    sem = get_semaforo()
-    if sem.locked():
-        raise OllamaIndisponivel("Modelo ocupado, tente novamente em instantes")
+    if tools:
+        payload["tools"] = tools
     try:
-        async with sem:
-            async with _cliente(transport, timeout=max(s.OLLAMA_TIMEOUT, 180.0)) as client:
-                async with client.stream("POST", "/api/chat", json=payload) as resp:
-                    resp.raise_for_status()
-                    async for linha in resp.aiter_lines():
-                        if not linha:
-                            continue
-                        dado = json.loads(linha)
-                        trecho = dado.get("message", {}).get("content", "")
-                        if trecho:
-                            yield trecho
-                        if dado.get("done"):
-                            break
+        async with _cliente(transport, timeout=max(s.OLLAMA_TIMEOUT, 180.0)) as client:
+            async with client.stream("POST", "/api/chat", json=payload) as resp:
+                resp.raise_for_status()
+                async for linha in resp.aiter_lines():
+                    if not linha:
+                        continue
+                    dado = json.loads(linha)
+                    if dado.get("error"):
+                        raise OllamaIndisponivel(str(dado["error"]))
+                    mensagem = dado.get("message") or {}
+                    if mensagem.get("thinking"):
+                        yield "pensando", mensagem["thinking"]
+                    if mensagem.get("content"):
+                        yield "texto", mensagem["content"]
+                    if mensagem.get("tool_calls"):
+                        yield "tool_calls", mensagem["tool_calls"]
+                    if dado.get("done"):
+                        break
     except (httpx.HTTPError, ValueError) as exc:
         raise OllamaIndisponivel(str(exc)) from exc

@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     OLLAMA_TIMEOUT: float = 30.0
     OLLAMA_KEEP_ALIVE: str = "10m"
     OLLAMA_CHAT_NUM_PREDICT: int = 400
+    # Resultados das tools entram no contexto; 2048 não comporta uma listagem de transações
+    OLLAMA_CHAT_NUM_CTX: int = 8192
     # Modelo de decisão (endpoint /v1/systemone) usado para categorizar transações
     OLLAMA_CLASSIF_MODEL: str = "d1-omni:600m"
     OLLAMA_CLASSIF_MIN_CONF: float = 0.6
