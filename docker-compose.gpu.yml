@@ -1,0 +1,15 @@
+# Override opcional para hospedar a inferência na GPU NVIDIA.
+# Requer o NVIDIA Container Toolkit instalado no host.
+# Uso: docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+services:
+  ollama:
+    environment:
+      # CUDA 12 detecta a GPU Pascal (compute 6.1) no Ollama 0.40.21.
+      OLLAMA_LLM_LIBRARY: cuda_v12
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
