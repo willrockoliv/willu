@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.conta import Conta, GrupoConta, TipoConta
+from app.models.regra_transferencia import RegraTransferencia, TransferenciaAutomatica
+from app.models.transacao import Transacao
 
 CAMPOS_CARTAO = ("limite", "dia_fechamento", "dia_vencimento")
 
@@ -120,6 +122,7 @@ async def atualizar_conta(db: AsyncSession, conta: Conta, dados: dict) -> Conta:
 
 
 async def excluir_conta(db: AsyncSession, conta: Conta) -> None:
+    await _validar_exclusao_conta(db, conta)
     grupo_id = conta.grupo_id
     await db.delete(conta)
     await db.flush()
@@ -128,11 +131,25 @@ async def excluir_conta(db: AsyncSession, conta: Conta) -> None:
 
 async def excluir_grupo(db: AsyncSession, grupo: GrupoConta) -> None:
     """Remove a conta pai com todas as subcontas (e suas transações)."""
-    for conta in list((await db.execute(select(Conta).where(Conta.grupo_id == grupo.id))).scalars()):
+    contas = list((await db.execute(select(Conta).where(Conta.grupo_id == grupo.id))).scalars())
+    for conta in contas:
+        await _validar_exclusao_conta(db, conta)
+    for conta in contas:
         await db.delete(conta)
     await db.flush()
     await db.delete(grupo)
     await db.flush()
+
+
+async def _validar_exclusao_conta(db: AsyncSession, conta: Conta) -> None:
+    regra = (await db.execute(select(RegraTransferencia.id).where(
+        (RegraTransferencia.origem_id == conta.id) | (RegraTransferencia.destino_id == conta.id)
+    ).limit(1))).first()
+    vinculo = (await db.execute(select(TransferenciaAutomatica.id).join(
+        Transacao, (Transacao.id == TransferenciaAutomatica.origem_id) | (Transacao.id == TransferenciaAutomatica.destino_id)
+    ).where(Transacao.conta_id == conta.id).limit(1))).first()
+    if regra or vinculo:
+        raise ValueError("Remova as regras e as transações de origem das transferências automáticas antes de excluir a conta.")
 
 
 async def listar_contas(db: AsyncSession) -> list[Conta]:

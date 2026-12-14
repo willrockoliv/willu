@@ -1,7 +1,15 @@
 # 📋 Willu — Registro de Progresso
 
-> Última atualização: filtro por categoria nas transações + período na categorização por IA
+> Última atualização: regras de transferência para transações manuais
 > Propósito: Servir de contexto para LLMs nas próximas iterações de desenvolvimento.
+
+## Atualização: Transferências automáticas entre contas
+
+- Transações manuais executadas agora aplicam a regra ao criar ou salvar; lançamentos manuais antigos não são processados em lote para evitar contrapartidas inesperadas. Para aplicar a um lançamento antigo, edite e salve. A descrição bancária continua tendo prioridade quando presente.
+- Regras por descrição bancária exata (ignorando maiúsculas/minúsculas), conta de origem e conta corrente manual de destino, configuráveis em Transações. Aplicam-se ao histórico Pluggy já importado e aos lançamentos executados futuros, inclusive conciliados; sinais são invertidos e ambos os lados ficam fora de categorias/gastos.
+- Vínculo único impede duplicação; alteração da origem atualiza a contrapartida, exclusão da origem remove o par, e remover a regra preserva os lançamentos existentes. A exclusão de contas vinculadas é bloqueada; destino de regra não é vinculado automaticamente à Pluggy.
+- Migração `f2b4a6c8d901`: upgrade idempotente e downgrade testados em SQLite isolado. A cadeia completa em SQLite falha em migração antiga PostgreSQL (`ALTER TYPE`); PostgreSQL não foi testado nesta sessão.
+- Testes: 344 passando (+8). Destino deve ser manual; contrapartidas manuais já existentes não são detectadas automaticamente.
 
 ## Atualização: Filtro por categoria nas transações + período na categorização por IA
 

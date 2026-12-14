@@ -10,12 +10,53 @@ from app.database import get_db
 from app.models.transacao import Transacao, StatusTransacao
 from app.models.conta import Conta
 from app.models.categoria import Categoria, NaturezaCategoria
+from app.models.regra_transferencia import RegraTransferencia, TransferenciaAutomatica
 from app.schemas.transacao import TransacaoCreate
 from app.services.contas import listar_contas
-from app.services.transferencias import definir_transferencia
+from app.services.transferencias import (
+    aplicar_regras_transferencia, atualizar_contrapartida, criar_regra_transferencia as criar_regra,
+    definir_transferencia, excluir_transacao_com_contrapartida,
+)
 
 router = APIRouter(prefix="/transacoes", tags=["Transações"])
 templates = Jinja2Templates(directory="app/templates")
+
+
+async def _contexto_regras(db: AsyncSession) -> dict:
+    contas = await listar_contas(db)
+    regras = (await db.execute(select(RegraTransferencia).order_by(RegraTransferencia.id))).scalars().all()
+    return {"contas_regras": contas, "regras_transferencia": regras, "contas_por_id": {conta.id: conta for conta in contas}}
+
+
+async def _ids_contrapartidas(db: AsyncSession, transacoes) -> set[int]:
+    ids = [transacao.id for transacao in transacoes]
+    if not ids:
+        return set()
+    return set((await db.execute(select(TransferenciaAutomatica.destino_id).where(
+        TransferenciaAutomatica.destino_id.in_(ids)
+    ))).scalars().all())
+
+
+@router.post("/regras-transferencia", response_class=HTMLResponse)
+async def criar_regra_transferencia(request: Request, db: AsyncSession = Depends(get_db)):
+    form = await request.form()
+    erro = None
+    try:
+        await criar_regra(db, str(form.get("descricao", "")), int(str(form.get("origem_id", ""))), int(str(form.get("destino_id", ""))))
+    except (ValueError, TypeError) as exc:
+        erro = str(exc) if str(exc).startswith(("Informe", "Escolha", "A conta", "Já existe")) else "Escolha as contas de origem e destino."
+    contexto = await _contexto_regras(db)
+    contexto["erro_regra"] = erro
+    return templates.TemplateResponse(request, "partials/regras_transferencia.html", contexto, headers={"HX-Trigger": "transacaoAtualizada"})
+
+
+@router.delete("/regras-transferencia/{regra_id}", response_class=HTMLResponse)
+async def excluir_regra_transferencia(regra_id: int, request: Request, db: AsyncSession = Depends(get_db)):
+    regra = await db.get(RegraTransferencia, regra_id)
+    if regra:
+        await db.delete(regra)
+        await db.flush()
+    return templates.TemplateResponse(request, "partials/regras_transferencia.html", await _contexto_regras(db))
 
 
 def _filtrar_categoria(query, categoria: str | None):
@@ -91,6 +132,8 @@ async def listar_transacoes(
             "mes": mes,
             "ano": ano,
             "hoje": hoje,
+            "contrapartidas_ids": await _ids_contrapartidas(db, transacoes),
+            **await _contexto_regras(db),
         },
     )
 
@@ -137,7 +180,7 @@ async def lista_transacoes_partial(
 
     return templates.TemplateResponse(
         request, "partials/transacoes_lista.html",
-        {"transacoes": transacoes},
+        {"transacoes": transacoes, "contrapartidas_ids": await _ids_contrapartidas(db, transacoes)},
     )
 
 
@@ -205,6 +248,7 @@ async def criar_transacao(request: Request, db: AsyncSession = Depends(get_db)):
         definir_transferencia(transacao, True)
     db.add(transacao)
     await db.flush()
+    await aplicar_regras_transferencia(db, transacao.conta_id, transacao.id)
 
     return HTMLResponse(
         headers={"HX-Trigger": "transacaoCriada"},
@@ -221,6 +265,10 @@ async def atualizar_transacao(
     transacao = result.scalar_one_or_none()
     if not transacao:
         return HTMLResponse("<p class='text-red-500'>Transação não encontrada</p>", status_code=404)
+
+    gerada = (await db.execute(select(TransferenciaAutomatica.id).where(TransferenciaAutomatica.destino_id == transacao_id))).first()
+    if gerada:
+        return HTMLResponse("Edite a transação de origem.", status_code=400)
 
     if form.get("descricao"):
         transacao.descricao = form["descricao"]
@@ -252,6 +300,9 @@ async def atualizar_transacao(
         definir_transferencia(transacao, form["transferencia"] == "1")
 
     await db.flush()
+    await aplicar_regras_transferencia(db, transacao.conta_id, transacao.id)
+    await atualizar_contrapartida(db, transacao)
+    await db.flush()
 
     return HTMLResponse(
         headers={"HX-Trigger": "transacaoAtualizada"},
@@ -266,8 +317,10 @@ async def deletar_transacao(
     result = await db.execute(select(Transacao).where(Transacao.id == transacao_id))
     transacao = result.scalar_one_or_none()
     if transacao:
-        await db.delete(transacao)
-        await db.flush()
+        try:
+            await excluir_transacao_com_contrapartida(db, transacao)
+        except ValueError as erro:
+            return HTMLResponse(str(erro), status_code=400)
 
     return HTMLResponse(
         headers={"HX-Trigger": "transacaoDeletada"},

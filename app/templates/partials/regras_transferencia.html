@@ -1,0 +1,32 @@
+{% if erro_regra %}<p role="alert" class="mb-3 text-sm text-red-600 dark:text-red-400">{{ erro_regra }}</p>{% endif %}
+<p class="mb-3 text-xs text-gray-600 dark:text-gray-300">A regra também cria contrapartidas para lançamentos Pluggy já importados. Para transações manuais anteriores, edite e salve cada uma. Confira se elas não foram cadastradas manualmente no destino.</p>
+<form hx-post="{{ request.scope.root_path }}/transacoes/regras-transferencia" hx-target="#regras-transferencia" hx-swap="innerHTML" hx-confirm="Aplicar esta regra também a todos os lançamentos Pluggy existentes que correspondam à descrição?" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+    <label class="text-xs font-medium text-gray-600 dark:text-gray-300">Descrição exata
+        <input required maxlength="255" name="descricao" type="text" class="mt-1 w-full rounded border border-gray-300 px-3 py-2 text-sm" placeholder="Ex.: Depósito no saldo compartilhado">
+    </label>
+    <label class="text-xs font-medium text-gray-600 dark:text-gray-300">Conta de origem
+        <select required name="origem_id" class="mt-1 w-full rounded border border-gray-300 px-3 py-2 text-sm">
+            <option value="">Selecione</option>
+            {% for conta in contas_regras %}<option value="{{ conta.id }}">{{ conta.nome_completo }}</option>{% endfor %}
+        </select>
+    </label>
+    <label class="text-xs font-medium text-gray-600 dark:text-gray-300">Conta de destino manual
+        <select required name="destino_id" class="mt-1 w-full rounded border border-gray-300 px-3 py-2 text-sm">
+            <option value="">Selecione</option>
+            {% for conta in contas_regras if not conta.pluggy_account_id and not conta.is_cartao %}<option value="{{ conta.id }}">{{ conta.nome_completo }}</option>{% endfor %}
+        </select>
+    </label>
+    <button class="rounded bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700" type="submit">Criar regra</button>
+</form>
+{% if regras_transferencia %}
+<ul class="mt-4 divide-y divide-gray-100 dark:divide-gray-700">
+    {% for regra in regras_transferencia %}
+    <li class="flex items-center justify-between gap-3 py-2 text-sm text-gray-700 dark:text-gray-200">
+        <span class="min-w-0 break-words"><strong>{{ regra.descricao }}</strong><br><span class="text-xs text-gray-500 dark:text-gray-400">{{ contas_por_id[regra.origem_id].nome_completo }} → {{ contas_por_id[regra.destino_id].nome_completo }}</span></span>
+        <button type="button" title="Excluir regra" aria-label="Excluir regra {{ regra.descricao }}" hx-delete="{{ request.scope.root_path }}/transacoes/regras-transferencia/{{ regra.id }}" hx-target="#regras-transferencia" hx-confirm="Excluir a regra? As transferências já criadas serão mantidas." class="shrink-0 p-2 text-gray-500 hover:text-red-600">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862A2 2 0 015.867 19.142L5 7m5 4v6m4-6v6M4 7h16m-6-4h4"/></svg>
+        </button>
+    </li>
+    {% endfor %}
+</ul>
+{% endif %}

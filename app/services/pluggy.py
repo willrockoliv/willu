@@ -10,10 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.models.conta import Conta, GrupoConta, TipoConta
+from app.models.regra_transferencia import RegraTransferencia
 from app.models.transacao import StatusTransacao, Transacao
 from app.schemas.conciliacao import LinhaExtrato
 from app.services.conciliacao import _match_fuzzy
-from app.services.transferencias import eh_pagamento_fatura_cartao, marcar_transferencias
+from app.services.transferencias import aplicar_regras_transferencia, eh_pagamento_fatura_cartao, marcar_transferencias
 
 # Tipo de conta Pluggy aceito para cada tipo de subconta
 TIPO_PLUGGY = {TipoConta.CORRENTE: "BANK", TipoConta.CARTAO: "CREDIT"}
@@ -249,6 +250,7 @@ async def _subconta_manual(db: AsyncSession, grupo_id: int, tipo: TipoConta) -> 
             Conta.tipo == tipo,
             Conta.pluggy_account_id.is_(None),
             ~select(Transacao.id).where(Transacao.conta_id == Conta.id).exists(),
+            ~select(RegraTransferencia.id).where(RegraTransferencia.destino_id == Conta.id).exists(),
         ).order_by(Conta.id).limit(1)
     )).scalar_one_or_none()
 
@@ -510,6 +512,7 @@ async def importar_transacoes_demo(conta_id: int, db: AsyncSession) -> dict:
         raise PluggyImportConflict("Transacoes ja cadastradas") from exc
     transferencias = sum(1 for t in criadas if t.transferencia)
     transferencias += await marcar_transferencias(db, {t.id for t in criadas})
+    await aplicar_regras_transferencia(db, conta_id)
     resumo = {"importadas": len(transacoes), "pendentes": pendentes, "futuras": futuras}
     if transferencias:
         resumo["transferencias"] = transferencias
@@ -672,6 +675,7 @@ async def sincronizar_conta(
     transferencias = sum(1 for t in criadas if t.transferencia)
     if criadas:
         transferencias += await marcar_transferencias(db, {t.id for t in criadas})
+    await aplicar_regras_transferencia(db, conta_id)
     novas = [(t, cat) for t, cat in novas if not t.transferencia and t.categoria_id is None]
 
     if conta.is_cartao:
