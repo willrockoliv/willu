@@ -31,6 +31,8 @@ services:
     mem_limit: 3g
     volumes:
       - ollama:/root/.ollama
+    ports:
+      - "11434:11434"
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 10s
@@ -52,7 +54,7 @@ services:
       PLUGGY_CLIENT_ID: "${PLUGGY_CLIENT_ID:-}"
       PLUGGY_CLIENT_SECRET: "${PLUGGY_CLIENT_SECRET:-}"
       OLLAMA_ENABLED: "${OLLAMA_ENABLED:-false}"
-      OLLAMA_URL: "http://ollama:11434"
+      OLLAMA_URL: "${OLLAMA_URL:-http://ollama:11434}"
       OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen2.5:1.5b-instruct}"
       OLLAMA_TIMEOUT: "${OLLAMA_TIMEOUT:-30}"
       OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-10m}"
