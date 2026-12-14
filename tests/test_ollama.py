@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 from datetime import date
 
 import httpx
@@ -31,6 +34,28 @@ CATS = [
     {"id": 2, "nome": "Transporte", "tipo": "Despesa"},
     {"id": 3, "nome": "Salário", "tipo": "Receita"},
 ]
+
+
+@pytest.mark.parametrize("debug", [True, False])
+def test_logs_app_com_uvicorn(debug):
+    codigo = """
+import logging
+from uvicorn.config import Config
+Config("app.main:app")
+import app.main
+logger = logging.getLogger("app.routers.chat")
+logger.debug("debug-probe")
+logger.info("info-probe")
+logger.warning("warning-probe")
+"""
+    ambiente = {**os.environ, "DEBUG": str(debug)}
+    resultado = subprocess.run(
+        [sys.executable, "-c", codigo], env=ambiente, capture_output=True, text=True, check=True
+    )
+    saida = resultado.stdout + resultado.stderr
+    assert saida.count("debug-probe") == int(debug)
+    assert saida.count("info-probe") == 1
+    assert saida.count("warning-probe") == 1
 
 
 @pytest.fixture
@@ -264,6 +289,18 @@ class TestChatRotas:
     async def test_enviar_desabilitado(self, client):
         job = (await client.post("/chat/enviar", json={"pergunta": "oi"})).json()["id"]
         assert "desabilitado" in await self._resposta_final(client, job)
+
+    async def test_enviar_registra_contexto(self, client, ollama_on, monkeypatch):
+        from app.routers import chat
+
+        registros = []
+        monkeypatch.setattr(chat.logger, "debug", lambda *args: registros.append(args))
+        monkeypatch.setattr(chat.chat_jobs, "iniciar_job", lambda mensagens: "job-teste")
+        resposta = await client.post("/chat/enviar", json={"pergunta": "oi"})
+        assert resposta.json() == {"id": "job-teste"}
+        assert len(registros) == 1
+        assert registros[0][0] == "Contexto carregado: %s"
+        assert registros[0][1]
 
     async def test_enviar_e_consultar(self, client, ollama_on, monkeypatch):
         linhas = "\n".join(json.dumps(d) for d in [

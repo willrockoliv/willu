@@ -3,6 +3,10 @@
 > Última atualização: regras de transferência para transações manuais
 > Propósito: Servir de contexto para LLMs nas próximas iterações de desenvolvimento.
 
+## Atualização: Logs da aplicação no Docker
+
+- Corrigida a ausência de logs `INFO` e `DEBUG` dos módulos `app`: o Uvicorn não configurava um handler para esses loggers e o nível efetivo era `WARNING`. A aplicação agora escreve no stderr em `INFO` ou, com `DEBUG=true`, em `DEBUG`.
+
 ## Atualização: Edição rápida de transações + busca por descrição
 
 - **Categoria e transferência editáveis na lista** de `/transacoes/` sem abrir o modal: select de categoria e checkbox "Transferência entre contas" por linha, via `PATCH /transacoes/{id}/categoria` e `PATCH /transacoes/{id}/transferencia` (dedicados porque o PUT zera parcelas em atualizações parciais e não limpa categoria). Contrapartidas automáticas ficam bloqueadas e a origem de um par não pode ser desmarcada (400).

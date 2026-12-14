@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import logging
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -12,6 +13,13 @@ from app.services.agendador import loop_agendador
 
 
 settings = get_settings()
+
+app_logger = logging.getLogger("app")
+app_logger.setLevel(logging.DEBUG if settings.DEBUG else logging.INFO)
+handler = logging.StreamHandler()
+handler.setFormatter(logging.Formatter("%(levelname)s: %(name)s: %(message)s"))
+app_logger.addHandler(handler)
+app_logger.propagate = False
 
 
 @asynccontextmanager
