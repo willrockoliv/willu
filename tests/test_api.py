@@ -1120,3 +1120,47 @@ class TestTransferenciaManual:
         await client.put("/transacoes/1", data={"transferencia": "0"})
         async with async_session_test() as session:
             assert (await session.get(Transacao, 1)).transferencia is False
+
+
+class TestEdicaoRapidaELista:
+    @pytest.mark.asyncio
+    async def test_categoria_e_transferencia_por_patch_sem_perder_parcelas(self, client):
+        await client.post("/contas/", data={"nome": "Nubank", "saldo_inicial": "0"})
+        await client.post("/categorias/", data={"nome": "Outros", "tipo": "Despesa", "natureza": "Variável"})
+        hoje = date.today().isoformat()
+        await client.post("/transacoes/", data={
+            "conta_id": "1", "valor_previsto": "300", "tipo_valor": "despesa", "parcela_atual": "2",
+            "total_parcelas": "5", "data_vencimento": hoje, "descricao": "Compra", "status": "Projetada",
+        })
+        resposta = await client.patch("/transacoes/1/categoria", data={"categoria_id": "1"})
+        assert resposta.status_code == 200 and resposta.headers["HX-Trigger"] == "transacaoAtualizada"
+        async with async_session_test() as session:
+            from app.models.transacao import Transacao
+            t = await session.get(Transacao, 1)
+            assert t.categoria_id == 1 and (t.parcela_atual, t.total_parcelas) == (2, 5)
+
+        await client.patch("/transacoes/1/transferencia", data={"transferencia": "1"})
+        async with async_session_test() as session:
+            t = await session.get(Transacao, 1)
+            assert t.transferencia is True and t.categoria_id is None
+        assert (await client.patch("/transacoes/1/categoria", data={"categoria_id": "1"})).status_code == 400
+
+        await client.patch("/transacoes/1/transferencia", data={})
+        async with async_session_test() as session:
+            assert (await session.get(Transacao, 1)).transferencia is False
+
+        await client.patch("/transacoes/1/categoria", data={"categoria_id": ""})
+        async with async_session_test() as session:
+            assert (await session.get(Transacao, 1)).categoria_id is None
+
+    @pytest.mark.asyncio
+    async def test_lista_filtra_por_descricao(self, client):
+        await client.post("/contas/", data={"nome": "Nubank", "saldo_inicial": "0"})
+        hoje = date.today().isoformat()
+        base = {"conta_id": "1", "valor_previsto": "10", "tipo_valor": "despesa", "data_vencimento": hoje, "status": "Projetada"}
+        await client.post("/transacoes/", data={**base, "descricao": "Supermercado Extra"})
+        await client.post("/transacoes/", data={**base, "descricao": "Aluguel"})
+
+        texto = (await client.get("/transacoes/lista?busca=super")).text
+        assert "Supermercado Extra" in texto and "Aluguel" not in texto
+        assert "Aluguel" in (await client.get("/transacoes/lista?busca=")).text

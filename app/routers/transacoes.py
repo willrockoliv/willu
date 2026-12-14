@@ -2,7 +2,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, Request, Query
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import select, and_
+from sqlalchemy import select, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -59,6 +59,17 @@ async def excluir_regra_transferencia(regra_id: int, request: Request, db: Async
     return templates.TemplateResponse(request, "partials/regras_transferencia.html", await _contexto_regras(db))
 
 
+def _filtrar_busca(query, busca: str | None):
+    """Busca parcial, sem diferenciar maiúsculas, na descrição e na descrição do banco."""
+    termo = (busca or "").strip()
+    if not termo:
+        return query
+    return query.where(or_(
+        Transacao.descricao.icontains(termo, autoescape=True),
+        Transacao.descricao_banco.icontains(termo, autoescape=True),
+    ))
+
+
 def _filtrar_categoria(query, categoria: str | None):
     """`categoria`: id da categoria ou 'sem' (sem categoria). Valor inválido é ignorado."""
     if categoria == "sem":
@@ -75,6 +86,7 @@ async def listar_transacoes(
     status: str | None = None,
     natureza: str | None = None,
     categoria: str | None = None,
+    busca: str | None = None,
     mes: int | None = None,
     ano: int | None = None,
     db: AsyncSession = Depends(get_db),
@@ -96,6 +108,7 @@ async def listar_transacoes(
             Categoria.natureza == natureza
         )
     query = _filtrar_categoria(query, categoria)
+    query = _filtrar_busca(query, busca)
 
     # Filtrar por mês/ano
     data_inicio = date(ano, mes, 1)
@@ -128,6 +141,7 @@ async def listar_transacoes(
             "status_filtro": status,
             "natureza_filtro": natureza,
             "categoria_filtro": categoria if categoria == "sem" or (categoria and categoria.isdigit()) else None,
+            "busca": busca or "",
             "naturezas": [n.value for n in NaturezaCategoria],
             "mes": mes,
             "ano": ano,
@@ -144,6 +158,7 @@ async def lista_transacoes_partial(
     conta_id: int | None = None,
     natureza: str | None = None,
     categoria: str | None = None,
+    busca: str | None = None,
     mes: int | None = None,
     ano: int | None = None,
     db: AsyncSession = Depends(get_db),
@@ -162,6 +177,7 @@ async def lista_transacoes_partial(
             Categoria.natureza == natureza
         )
     query = _filtrar_categoria(query, categoria)
+    query = _filtrar_busca(query, busca)
 
     data_inicio = date(ano, mes, 1)
     if mes == 12:
@@ -178,9 +194,15 @@ async def lista_transacoes_partial(
     result = await db.execute(query)
     transacoes = result.scalars().all()
 
+    categorias = (await db.execute(select(Categoria).order_by(Categoria.nome))).scalars().all()
+
     return templates.TemplateResponse(
         request, "partials/transacoes_lista.html",
-        {"transacoes": transacoes, "contrapartidas_ids": await _ids_contrapartidas(db, transacoes)},
+        {
+            "transacoes": transacoes,
+            "categorias": categorias,
+            "contrapartidas_ids": await _ids_contrapartidas(db, transacoes),
+        },
     )
 
 
@@ -308,6 +330,55 @@ async def atualizar_transacao(
         headers={"HX-Trigger": "transacaoAtualizada"},
         content='<div class="p-3 bg-green-100 text-green-800 rounded-lg text-sm">✅ Transação atualizada!</div>',
     )
+
+
+@router.patch("/{transacao_id}/categoria", response_class=HTMLResponse)
+async def alterar_categoria_transacao(transacao_id: int, request: Request, db: AsyncSession = Depends(get_db)):
+    """Troca a categoria direto pela lista (campo vazio = sem categoria)."""
+    transacao = await db.get(Transacao, transacao_id)
+    if not transacao:
+        return HTMLResponse("Transação não encontrada.", status_code=404)
+    if transacao.transferencia:
+        return HTMLResponse("Transferências não têm categoria.", status_code=400)
+
+    form = await request.form()
+    categoria_id = int(form["categoria_id"]) if form.get("categoria_id") else None
+    if categoria_id is not None and categoria_id != transacao.categoria_id:
+        if not await db.get(Categoria, categoria_id):
+            return HTMLResponse("Categoria não encontrada.", status_code=400)
+        transacao.categoria_id = categoria_id
+        transacao.categoria_confianca = None  # escolhida pelo usuário, não pela IA
+    elif categoria_id is None and transacao.categoria_id is not None:
+        transacao.categoria_id = None
+        transacao.categoria_confianca = None
+    await db.flush()
+
+    return HTMLResponse(headers={"HX-Trigger": "transacaoAtualizada"}, content="")
+
+
+@router.patch("/{transacao_id}/transferencia", response_class=HTMLResponse)
+async def alterar_transferencia_transacao(transacao_id: int, request: Request, db: AsyncSession = Depends(get_db)):
+    """Marca/desmarca transferência entre contas direto pela lista (campo ausente = desmarcada)."""
+    transacao = await db.get(Transacao, transacao_id)
+    if not transacao:
+        return HTMLResponse("Transação não encontrada.", status_code=404)
+
+    form = await request.form()
+    marcada = form.get("transferencia") == "1"
+    if not marcada:
+        vinculo = (await db.execute(select(TransferenciaAutomatica.id).where(or_(
+            TransferenciaAutomatica.origem_id == transacao_id,
+            TransferenciaAutomatica.destino_id == transacao_id,
+        )))).first()
+        if vinculo:
+            return HTMLResponse(
+                "Transação ligada a uma regra de transferência não pode ser desmarcada.", status_code=400
+            )
+
+    definir_transferencia(transacao, marcada)
+    await db.flush()
+
+    return HTMLResponse(headers={"HX-Trigger": "transacaoAtualizada"}, content="")
 
 
 @router.delete("/{transacao_id}", response_class=HTMLResponse)

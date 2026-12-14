@@ -30,7 +30,23 @@
 
     <!-- Filtros -->
     <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-4 space-y-3">
-        <!-- Ano + Meses -->
+        <!-- Busca por descrição -->
+        <form class="flex flex-col sm:flex-row sm:items-center gap-2" onsubmit="return false">
+            <label for="busca-descricao" class="text-xs font-medium text-gray-500 dark:text-gray-400 sm:w-20">Descrição</label>
+            <input type="search" id="busca-descricao" name="busca" value="{{ busca }}" placeholder="Pesquisar transações..."
+                hx-get="{{ request.scope.root_path }}/transacoes/lista"
+                hx-trigger="input changed delay:300ms, search"
+                hx-target="#transacoes-lista"
+                hx-swap="innerHTML"
+                hx-include="closest form"
+                class="flex-1 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white px-3 py-1.5 text-sm">
+            <input type="hidden" name="mes" value="{{ mes }}">
+            <input type="hidden" name="ano" value="{{ ano }}">
+            {% if conta_id %}<input type="hidden" name="conta_id" value="{{ conta_id }}">{% endif %}
+            {% if natureza_filtro %}<input type="hidden" name="natureza" value="{{ natureza_filtro }}">{% endif %}
+            {% if categoria_filtro %}<input type="hidden" name="categoria" value="{{ categoria_filtro }}">{% endif %}
+        </form>
+
         <div>
             <div class="flex items-center gap-2 mb-2">
                 <a href="{{ request.scope.root_path }}/transacoes/?mes={{ mes }}&ano={{ ano - 1 }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}{% if natureza_filtro %}&natureza={{ natureza_filtro }}{% endif %}{% if categoria_filtro %}&categoria={{ categoria_filtro }}{% endif %}"
@@ -108,7 +124,7 @@
     <!-- Lista de Transações -->
     <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700" id="transacoes-lista"
         hx-trigger="transacaoCriada from:body, transacaoAtualizada from:body, transacaoDeletada from:body"
-        hx-get="{{ request.scope.root_path }}/transacoes/lista?mes={{ mes }}&ano={{ ano }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}{% if natureza_filtro %}&natureza={{ natureza_filtro }}{% endif %}{% if categoria_filtro %}&categoria={{ categoria_filtro }}{% endif %}"
+        hx-get="{{ request.scope.root_path }}/transacoes/lista?mes={{ mes }}&ano={{ ano }}{% if conta_id %}&conta_id={{ conta_id }}{% endif %}{% if natureza_filtro %}&natureza={{ natureza_filtro }}{% endif %}{% if categoria_filtro %}&categoria={{ categoria_filtro }}{% endif %}{% if busca %}&busca={{ busca | urlencode }}{% endif %}"
         hx-swap="innerHTML"
     >
         {% include "partials/transacoes_lista.html" %}

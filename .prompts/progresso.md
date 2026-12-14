@@ -3,6 +3,12 @@
 > Última atualização: regras de transferência para transações manuais
 > Propósito: Servir de contexto para LLMs nas próximas iterações de desenvolvimento.
 
+## Atualização: Edição rápida de transações + busca por descrição
+
+- **Categoria e transferência editáveis na lista** de `/transacoes/` sem abrir o modal: select de categoria e checkbox "Transferência entre contas" por linha, via `PATCH /transacoes/{id}/categoria` e `PATCH /transacoes/{id}/transferencia` (dedicados porque o PUT zera parcelas em atualizações parciais e não limpa categoria). Contrapartidas automáticas ficam bloqueadas e a origem de um par não pode ser desmarcada (400).
+- **Busca por descrição** (`?busca=`, `icontains` em `descricao` e `descricao_banco`) com campo no topo do painel de filtros, aplicada com debounce via HTMX. Limitação: os links de mês/conta/natureza/categoria ainda não preservam `busca`.
+- **Testes**: 346 passando (+2 em `TestEdicaoRapidaELista`).
+
 ## Atualização: Transferências automáticas entre contas
 
 - Transações manuais executadas agora aplicam a regra ao criar ou salvar; lançamentos manuais antigos não são processados em lote para evitar contrapartidas inesperadas. Para aplicar a um lançamento antigo, edite e salve. A descrição bancária continua tendo prioridade quando presente.
