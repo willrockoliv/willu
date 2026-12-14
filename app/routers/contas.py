@@ -73,7 +73,10 @@ async def renomear_grupo(grupo_id: int, request: Request, db: AsyncSession = Dep
 async def excluir_grupo(grupo_id: int, request: Request, db: AsyncSession = Depends(get_db)):
     grupo = await db.get(GrupoConta, grupo_id)
     if grupo:
-        await svc.excluir_grupo(db, grupo)
+        try:
+            await svc.excluir_grupo(db, grupo)
+        except ValueError as erro:
+            return await _lista(request, db, str(erro))
     return await _lista(request, db)
 
 
@@ -97,5 +100,8 @@ async def deletar_conta(
 ):
     conta = (await db.execute(select(Conta).where(Conta.id == conta_id))).scalar_one_or_none()
     if conta:
-        await svc.excluir_conta(db, conta)
+        try:
+            await svc.excluir_conta(db, conta)
+        except ValueError as erro:
+            return await _lista(request, db, str(erro))
     return await _lista(request, db)

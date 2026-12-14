@@ -155,3 +155,99 @@ def definir_transferencia(transacao, marcada: bool) -> None:
     if marcada:
         transacao.categoria_id = None
         transacao.categoria_confianca = None
+
+
+async def aplicar_regras_transferencia(db: AsyncSession, conta_id: int, transacao_id: int | None = None) -> int:
+    from app.models.regra_transferencia import RegraTransferencia, TransferenciaAutomatica
+    from app.models.transacao import StatusTransacao, Transacao
+
+    regras = (await db.execute(select(RegraTransferencia).where(RegraTransferencia.origem_id == conta_id))).scalars().all()
+    if not regras:
+        return 0
+    por_descricao = {regra.descricao.casefold(): regra for regra in regras}
+    consulta = select(Transacao).where(
+        Transacao.conta_id == conta_id,
+        Transacao.pluggy_pendente.is_(False),
+        Transacao.status == StatusTransacao.EXECUTADA,
+        ~select(TransferenciaAutomatica.id).where(TransferenciaAutomatica.origem_id == Transacao.id).exists(),
+        ~select(TransferenciaAutomatica.id).where(TransferenciaAutomatica.destino_id == Transacao.id).exists(),
+    )
+    if transacao_id is None:
+        consulta = consulta.where(Transacao.pluggy_transaction_id.is_not(None))
+    else:
+        consulta = consulta.where(Transacao.id == transacao_id)
+    transacoes = (await db.execute(consulta.with_for_update())).scalars().all()
+    criadas = 0
+    for origem in transacoes:
+        regra = por_descricao.get((origem.descricao_banco or origem.descricao).strip().casefold())
+        if not regra or not origem.valor_efetivo:
+            continue
+        definir_transferencia(origem, True)
+        destino = Transacao(
+            conta_id=regra.destino_id, descricao=origem.descricao,
+            valor_previsto=-origem.valor_previsto,
+            valor_realizado=-(origem.valor_realizado if origem.valor_realizado is not None else origem.valor_previsto),
+            data_vencimento=origem.data_vencimento, data_pagamento=origem.data_pagamento,
+            status=origem.status, transferencia=True,
+        )
+        db.add(destino)
+        await db.flush()
+        db.add(TransferenciaAutomatica(origem_id=origem.id, destino_id=destino.id))
+        criadas += 1
+    await db.flush()
+    return criadas
+
+
+async def criar_regra_transferencia(db: AsyncSession, descricao: str, origem_id: int, destino_id: int) -> None:
+    from app.models.conta import Conta
+    from app.models.regra_transferencia import RegraTransferencia
+
+    descricao = descricao.strip()
+    if not descricao or len(descricao) > 255:
+        raise ValueError("Informe uma descrição de até 255 caracteres.")
+    origem = await db.get(Conta, origem_id)
+    destino = await db.get(Conta, destino_id)
+    if not origem or not destino or origem_id == destino_id:
+        raise ValueError("Escolha contas de origem e destino diferentes.")
+    if destino.pluggy_account_id or destino.is_cartao:
+        raise ValueError("A conta de destino deve ser uma conta corrente manual.")
+    regras = (await db.execute(select(RegraTransferencia).where(RegraTransferencia.origem_id == origem_id))).scalars().all()
+    if any(regra.descricao.casefold() == descricao.casefold() for regra in regras):
+        raise ValueError("Já existe uma regra para esta descrição e conta de origem.")
+    db.add(RegraTransferencia(descricao=descricao, origem_id=origem_id, destino_id=destino_id))
+    await db.flush()
+    await aplicar_regras_transferencia(db, origem_id)
+
+
+async def atualizar_contrapartida(db: AsyncSession, origem) -> None:
+    from app.models.regra_transferencia import TransferenciaAutomatica
+    from app.models.transacao import Transacao
+
+    vinculo = (await db.execute(select(TransferenciaAutomatica).where(TransferenciaAutomatica.origem_id == origem.id))).scalar_one_or_none()
+    if vinculo:
+        destino = await db.get(Transacao, vinculo.destino_id)
+        definir_transferencia(origem, True)
+        destino.descricao = origem.descricao
+        destino.valor_previsto = -origem.valor_previsto
+        destino.valor_realizado = -origem.valor_realizado if origem.valor_realizado is not None else None
+        destino.data_vencimento = origem.data_vencimento
+        destino.data_pagamento = origem.data_pagamento
+        destino.status = origem.status
+
+
+async def excluir_transacao_com_contrapartida(db: AsyncSession, transacao) -> None:
+    from app.models.regra_transferencia import TransferenciaAutomatica
+    from app.models.transacao import Transacao
+
+    vinculo = (await db.execute(select(TransferenciaAutomatica).where(
+        (TransferenciaAutomatica.origem_id == transacao.id) | (TransferenciaAutomatica.destino_id == transacao.id)
+    ))).scalar_one_or_none()
+    if vinculo and vinculo.destino_id == transacao.id:
+        raise ValueError("Exclua a transação de origem para remover a contrapartida.")
+    if vinculo:
+        destino = await db.get(Transacao, vinculo.destino_id)
+        await db.delete(vinculo)
+        await db.flush()
+        await db.delete(destino)
+    await db.delete(transacao)
+    await db.flush()

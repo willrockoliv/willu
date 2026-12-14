@@ -27,6 +27,7 @@
                     <div class="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-gray-400 dark:text-gray-500">
                         <span>{% if t.conta.is_cartao %}💳{% else %}🏦{% endif %} {{ t.conta.nome_completo }}</span>
                         {% if t.transferencia %}<span class="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300" title="Fora dos gastos e das categorias">↔ Transferência</span>{% endif %}
+                        {% if t.id in contrapartidas_ids %}<span class="text-gray-500 dark:text-gray-400">Automática</span>{% endif %}
                         {% if t.pluggy_pendente %}<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">Pendente</span>{% endif %}
                     </div>
                     <div class="md:hidden mt-1 flex flex-wrap items-center gap-1 text-xs">
@@ -66,6 +67,7 @@
                 </td>
                 <td class="py-3 px-1 sm:px-4 text-center">
                     <div class="flex flex-col sm:flex-row items-center justify-center gap-1">
+                        {% if t.id not in contrapartidas_ids %}
                         <button
                             hx-get="{{ request.scope.root_path }}/transacoes/form/{{ t.id }}"
                             hx-target="#modal-transacao-body"
@@ -89,6 +91,9 @@
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
                             </svg>
                         </button>
+                        {% else %}
+                        <span class="text-xs text-gray-500" title="Edite ou exclua a transação de origem">Automática</span>
+                        {% endif %}
                     </div>
                 </td>
             </tr>

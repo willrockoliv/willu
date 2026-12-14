@@ -161,6 +161,196 @@ class TestHorarios:
 
 
 class TestSincronizacaoPluggy:
+    @pytest.mark.parametrize("tipo,valor_esperado", [("despesa", Decimal("50.00")), ("receita", Decimal("-50.00"))])
+    async def test_regra_aplicada_ao_criar_transacao_manual(self, client, tipo, valor_esperado):
+        hoje = date.today()
+        async with async_session_test() as db:
+            origem = Conta(nome="Origem", saldo_inicial=0)
+            destino = Conta(nome="Compartilhada", saldo_inicial=0)
+            db.add_all([origem, destino])
+            await db.flush()
+            origem_id, destino_id = origem.id, destino.id
+            await db.commit()
+        await client.post("/transacoes/regras-transferencia", data={
+            "descricao": "Depósito compartilhado", "origem_id": origem_id, "destino_id": destino_id,
+        })
+        resposta = await client.post("/transacoes/", data={
+            "conta_id": origem_id, "descricao": "depósito compartilhado", "tipo_valor": tipo,
+            "valor_previsto": "50", "data_vencimento": hoje.isoformat(),
+            "data_pagamento": hoje.isoformat(), "status": "Executada",
+        })
+        assert resposta.status_code == 200
+        async with async_session_test() as db:
+            origem_transacao = (await db.execute(select(Transacao).where(Transacao.conta_id == origem_id))).scalar_one()
+            par = (await db.execute(select(Transacao).where(Transacao.conta_id == destino_id))).scalar_one()
+            assert par.valor_realizado == valor_esperado
+            assert par.transferencia and origem_transacao.transferencia
+
+    async def test_regra_aplicada_ao_salvar_transacao_manual_existente(self, client):
+        hoje = date.today()
+        async with async_session_test() as db:
+            origem = Conta(nome="Origem", saldo_inicial=0)
+            destino = Conta(nome="Compartilhada", saldo_inicial=0)
+            db.add_all([origem, destino])
+            await db.flush()
+            transacao = Transacao(conta_id=origem.id, descricao="Envio", valor_previsto=-50,
+                                  valor_realizado=-50, data_vencimento=hoje, data_pagamento=hoje,
+                                  status=StatusTransacao.EXECUTADA)
+            db.add(transacao)
+            await db.flush()
+            origem_id, destino_id, transacao_id = origem.id, destino.id, transacao.id
+            await db.commit()
+        await client.post("/transacoes/regras-transferencia", data={
+            "descricao": "Envio", "origem_id": origem_id, "destino_id": destino_id,
+        })
+        for _ in range(2):
+            assert (await client.put(f"/transacoes/{transacao_id}", data={"descricao": "Envio"})).status_code == 200
+        async with async_session_test() as db:
+            pares = (await db.execute(select(Transacao).where(Transacao.conta_id == destino_id))).scalars().all()
+            assert len(pares) == 1 and pares[0].valor_realizado == Decimal("50.00")
+
+    async def test_regra_transferencia_aplica_historico_sem_duplicar(self, client):
+        hoje = date.today()
+        async with async_session_test() as db:
+            origem = Conta(nome="Origem", saldo_inicial=0)
+            destino = Conta(nome="Compartilhada", saldo_inicial=0)
+            db.add_all([origem, destino])
+            await db.flush()
+            db.add_all([
+                Transacao(conta_id=origem.id, descricao="Depósito", descricao_banco="Saldo compartilhado",
+                          valor_previsto=valor, valor_realizado=valor, data_vencimento=hoje,
+                          data_pagamento=hoje, status=StatusTransacao.EXECUTADA,
+                          pluggy_transaction_id=f"compartilhado-{indice}")
+                for indice, valor in enumerate((-100, 25))
+            ])
+            await db.commit()
+            origem_id, destino_id = origem.id, destino.id
+
+        dados = {"descricao": "Saldo compartilhado", "origem_id": origem_id, "destino_id": destino_id}
+        resposta = await client.post("/transacoes/regras-transferencia", data=dados)
+        assert resposta.status_code == 200
+        async with async_session_test() as db:
+            destino_transacoes = (await db.execute(select(Transacao).where(Transacao.conta_id == destino_id))).scalars().all()
+            assert sorted(t.valor_realizado for t in destino_transacoes) == [Decimal("-25.00"), Decimal("100.00")]
+            assert all(t.transferencia for t in destino_transacoes)
+
+        await client.post("/transacoes/regras-transferencia", data=dados)
+        async with async_session_test() as db:
+            destino_transacoes = (await db.execute(select(Transacao).where(Transacao.conta_id == destino_id))).scalars().all()
+            assert len(destino_transacoes) == 2
+
+    async def test_regra_aplicada_na_sincronizacao_e_na_conciliacao(self, client, monkeypatch, pluggy_on):
+        origem_id, _, _, _ = await _cenario()
+        hoje = date.today()
+        async with async_session_test() as db:
+            destino = Conta(nome="Compartilhada", saldo_inicial=0)
+            db.add(destino)
+            await db.flush()
+            destino_id = destino.id
+            await db.commit()
+        resposta = await client.post("/transacoes/regras-transferencia", data={
+            "descricao": "PIX ALUGUEL", "origem_id": origem_id, "destino_id": destino_id,
+        })
+        assert resposta.status_code == 200 and "PIX ALUGUEL" in resposta.text
+        _mock_http(monkeypatch, {CONTA_A: [
+            _txn("conciliada", CONTA_A, -1000, hoje - timedelta(days=1), descricao="PIX ALUGUEL"),
+            _txn("credito", CONTA_A, 25, hoje, descricao="PIX ALUGUEL"),
+            _txn("outra", CONTA_A, -10, hoje, descricao="PIX ALUGUEL outro"),
+        ]}, {CONTA_A: 500})
+        for _ in range(2):
+            async with async_session_test() as db:
+                await pluggy.sincronizar_conta(origem_id, db)
+                await db.commit()
+        async with async_session_test() as db:
+            origens = (await db.execute(select(Transacao).where(Transacao.pluggy_transaction_id.in_(["conciliada", "credito"])))).scalars().all()
+            destinos = (await db.execute(select(Transacao).where(Transacao.conta_id == destino_id))).scalars().all()
+            assert sorted(t.valor_realizado for t in destinos) == [Decimal("-25.00"), Decimal("1000.00")]
+            assert all(t.transferencia and t.categoria_id is None for t in origens + destinos)
+            assert (await db.get(Conta, origem_id)).saldo_inicial == Decimal("1585.00")
+
+    async def test_regra_aplicada_na_primeira_importacao(self, client, monkeypatch, pluggy_on):
+        hoje = date.today()
+        async with async_session_test() as db:
+            origem = Conta(nome="Banco", saldo_inicial=0, pluggy_account_id=CONTA_A)
+            destino = Conta(nome="Compartilhada", saldo_inicial=0)
+            db.add_all([origem, destino])
+            await db.flush()
+            origem_id, destino_id = origem.id, destino.id
+            await db.commit()
+        await client.post("/transacoes/regras-transferencia", data={
+            "descricao": "Envio", "origem_id": origem_id, "destino_id": destino_id,
+        })
+        _mock_http(monkeypatch, {CONTA_A: [_txn("primeira", CONTA_A, -50, hoje, descricao="Envio")]}, {CONTA_A: 500})
+        async with async_session_test() as db:
+            await pluggy.importar_transacoes_demo(origem_id, db)
+            await db.commit()
+        async with async_session_test() as db:
+            par = (await db.execute(select(Transacao).where(Transacao.conta_id == destino_id))).scalar_one()
+            assert par.valor_realizado == Decimal("50.00") and par.transferencia
+
+    async def test_contrapartida_acompanha_edicao_e_exclusao_da_origem(self, client):
+        hoje = date.today()
+        async with async_session_test() as db:
+            origem = Conta(nome="Origem", saldo_inicial=0)
+            destino = Conta(nome="Destino", saldo_inicial=0)
+            db.add_all([origem, destino])
+            await db.flush()
+            transacao = Transacao(conta_id=origem.id, descricao="Original", descricao_banco="Compartilhado",
+                                  valor_previsto=-10, valor_realizado=-10, data_vencimento=hoje,
+                                  data_pagamento=hoje, status=StatusTransacao.EXECUTADA, pluggy_transaction_id="txn-par")
+            db.add(transacao)
+            await db.flush()
+            origem_id, destino_id, transacao_id = origem.id, destino.id, transacao.id
+            await db.commit()
+        await client.post("/transacoes/regras-transferencia", data={
+            "descricao": "Compartilhado", "origem_id": origem_id, "destino_id": destino_id,
+        })
+        async with async_session_test() as db:
+            par = (await db.execute(select(Transacao).where(Transacao.conta_id == destino_id))).scalar_one()
+            par_id = par.id
+        assert (await client.delete(f"/transacoes/{par_id}")).status_code == 400
+        assert (await client.put(f"/transacoes/{par_id}", data={"descricao": "Alteração"})).status_code == 400
+        assert (await client.put(f"/transacoes/{transacao_id}", data={
+            "descricao": "Alterada", "valor_previsto": "-20", "valor_realizado": "-20", "transferencia": "0",
+        })).status_code == 200
+        async with async_session_test() as db:
+            par = await db.get(Transacao, par_id)
+            assert (par.descricao, par.valor_realizado) == ("Alterada", Decimal("20.00"))
+            assert (await db.get(Transacao, transacao_id)).transferencia
+        await client.delete(f"/transacoes/{transacao_id}")
+        async with async_session_test() as db:
+            assert await db.get(Transacao, par_id) is None
+
+    async def test_regra_valida_contas_e_exclusao_preserva_transacoes(self, client):
+        hoje = date.today()
+        async with async_session_test() as db:
+            origem = Conta(nome="Banco", saldo_inicial=0, pluggy_account_id=CONTA_A)
+            destino = Conta(nome="Compartilhada", saldo_inicial=0)
+            outra_conectada = Conta(nome="Outro banco", saldo_inicial=0, pluggy_account_id=CONTA_B)
+            db.add_all([origem, destino, outra_conectada])
+            await db.flush()
+            db.add(Transacao(conta_id=origem.id, descricao="Envio", descricao_banco="Envio",
+                             valor_previsto=-10, valor_realizado=-10, data_vencimento=hoje,
+                             data_pagamento=hoje, status=StatusTransacao.EXECUTADA, pluggy_transaction_id="txn-envio"))
+            await db.flush()
+            origem_id, destino_id, conectada_id = origem.id, destino.id, outra_conectada.id
+            await db.commit()
+        dados = {"descricao": "Envio", "origem_id": origem_id, "destino_id": origem_id}
+        assert "contas de origem e destino diferentes" in (await client.post("/transacoes/regras-transferencia", data=dados)).text
+        dados["destino_id"] = conectada_id
+        assert "conta corrente manual" in (await client.post("/transacoes/regras-transferencia", data=dados)).text
+        dados["destino_id"] = destino_id
+        await client.post("/transacoes/regras-transferencia", data=dados)
+        assert "Remova as regras" in (await client.delete(f"/contas/{destino_id}")).text
+        from app.models.regra_transferencia import RegraTransferencia
+        async with async_session_test() as db:
+            regra = (await db.execute(select(RegraTransferencia))).scalar_one()
+            regra_id = regra.id
+        await client.delete(f"/transacoes/regras-transferencia/{regra_id}")
+        async with async_session_test() as db:
+            assert (await db.execute(select(Transacao).where(Transacao.conta_id == destino_id))).scalar_one().valor_realizado == Decimal("10.00")
+        assert "transações de origem" in (await client.delete(f"/contas/{destino_id}")).text
+
     async def test_sincroniza_concilia_categoriza_e_ajusta_saldo(self, client, monkeypatch, pluggy_on, ollama_on):
         conta_id, sem_import_id, moradia_id, transporte_id = await _cenario()
         hoje = date.today()
