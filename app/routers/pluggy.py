@@ -31,8 +31,8 @@ async def connect_token(request: ConnectTokenRequest, response: Response):
 
     try:
         access_token = await criar_connect_token(request.clientUserId)
-    except PluggyError:
-        raise HTTPException(status_code=502, detail="Falha ao criar token Pluggy") from None
+    except PluggyError as exc:
+        raise HTTPException(status_code=502, detail=f"Falha ao criar token Pluggy: {exc}") from None
 
     response.headers["Cache-Control"] = "no-store"
     return {"accessToken": access_token}
@@ -45,8 +45,8 @@ async def importar_contas_pluggy(request: ImportarContasRequest, db: AsyncSessio
         raise HTTPException(status_code=503, detail="Pluggy nao configurada")
     try:
         resumo = await importar_contas(str(request.itemId), db)
-    except PluggyError:
-        raise HTTPException(status_code=502, detail="Falha ao importar contas Pluggy") from None
+    except PluggyError as exc:
+        raise HTTPException(status_code=502, detail=f"Falha ao importar contas Pluggy: {exc}") from None
     resumo.pop("conta_ids", None)
     return resumo
 
@@ -62,5 +62,5 @@ async def importar_transacoes_pluggy(conta_id: int, db: AsyncSession = Depends(g
         raise HTTPException(status_code=404, detail="Conta nao encontrada") from None
     except PluggyImportConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
-    except PluggyError:
-        raise HTTPException(status_code=502, detail="Falha ao importar transacoes Pluggy") from None
+    except PluggyError as exc:
+        raise HTTPException(status_code=502, detail=f"Falha ao importar transacoes Pluggy: {exc}") from None

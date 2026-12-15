@@ -1,7 +1,37 @@
 # 📋 Willu — Registro de Progresso
 
-> Última atualização: regras de transferência para transações manuais
+> Última atualização: chat financeiro com tool calling
 > Propósito: Servir de contexto para LLMs nas próximas iterações de desenvolvimento.
+
+## Atualização: Chat financeiro com tools (function calling)
+
+- O chat deixou de receber um resumo fixo de 3 meses. O prompt de sistema traz só data de hoje, nomes de contas e categorias; o modelo consulta os dados via tools do Ollama (`/api/chat` com `tools`).
+- `app/services/chat_tools.py`: `consultar_transacoes` (período obrigatório; filtros opcionais conta, categoria, `descricao_regex`, status, ordem, `incluir_transferencias`), `resumo_por_categoria`, `resumo_mensal`, `listar_contas`, `listar_categorias`. Totais sempre calculados pelo app; até 40 linhas por consulta com aviso de truncamento. Nomes de conta/categoria são casados sem acento/caixa; inexistentes voltam como `{"erro": ...}` listando as opções para o modelo corrigir.
+- Regex aplicada em Python (SQLite dos testes não tem `REGEXP`) sobre descrição e descrição do banco; limite de 100 caracteres e rejeição de quantificadores aninhados (ReDoS).
+- `chat_financeiro.responder`: loop de tool calling (máx. 5 rodadas; a última vai sem tools para forçar resposta final), com sessão de banco própria (o job roda após o request). `ollama.chat_stream` emite eventos (`texto`/`pensando`/`tool_calls`); o semáforo agora é `ollama.reservar_chat()` e cobre a resposta inteira.
+- Jobs do chat expõem `status` (ex.: "Consultando transações (2026-11-01 a 2026-11-30)…") exibido na bolha; o TTL (600 s) passou a contar a partir da conclusão, já que respostas com tools podem passar de 10 min e eram apagadas durante a geração.
+- Novas configs: `OLLAMA_CHAT_NUM_CTX` (8192; antes 2048 fixo). `OLLAMA_CHAT_MODEL`, `OLLAMA_CHAT_NUM_PREDICT` e `OLLAMA_CHAT_NUM_CTX` agora são repassadas pelo docker-compose.
+- Corrigido teste `test_enviar_registra_contexto` (o router não tinha `logger`).
+- ⚠️ Modelos: `qwen2.5:1.5b-instruct` chama tools de forma instável (às vezes só anuncia a consulta, erra filtros). `deepseek-r1:8b` no Ollama 0.40.21 **não recebe as tools** (o template ignora `tools`) e inventa valores — não usar no chat. Preferir modelos com tools nativas (ex.: família qwen3) e aumentar `OLLAMA_CHAT_NUM_PREDICT` para modelos com thinking.
+- Testes: novo `tests/test_chat_tools.py`; suíte com 390 testes passando.
+
+## Atualização: Ajustes do chat com tools + diagnóstico de falhas Pluggy
+
+- Chat: respostas cortadas pelo `num_predict` agora terminam com aviso (Ollama `done_reason=length`); padrão de `OLLAMA_CHAT_NUM_PREDICT` subiu de 400 para 1024. Avisos `⚠️` do app são removidos do histórico enviado ao modelo (ele repetia a resposta cortada).
+- Chat: modelos pequenos às vezes escrevem a chamada de tool como texto (XML `<resumo_mensal .../>` ou JSON). Texto que começa com marcação é segurado até o fim do turno; se contiver uma tool conhecida, ela é executada (`chat_tools.chamadas_no_texto_sync`) em vez de aparecer na tela.
+- Chat: prompt traz períodos prontos (este mês, mês passado, últimos 3 meses completos, este ano), orienta a não perguntar o período e a preferir resumos em análises. `resumo_por_categoria` passou a agrupar também por natureza (Fixa/Recorrente/Variável/Esporádica) e a devolver média mensal.
+- Pluggy: `PluggyError` agora carrega a causa (`Pluggy respondeu HTTP 401 em /auth: <mensagem>`, falha de rede ou resposta inesperada) — antes os logs mostravam só `PluggyError()`. O detalhe também aparece nas respostas 502 das rotas Pluggy e no painel de sincronização.
+- Diagnóstico 15/12: no homeserver, `POST /api/connect-token` falhava em ~85 ms (falha já no `/auth`/`connect_token`), enquanto as credenciais do `.env` da máquina de desenvolvimento autenticam normalmente, mas não enxergam os itens do homeserver (`ITEM_NOT_FOUND`) — indício de credenciais diferentes/rotacionadas entre as máquinas.
+- ⚠️ `qwen2.5:1.5b-instruct` (padrão em uso no homeserver) segue escolhendo períodos/filtros errados mesmo com as tools funcionando; usar um modelo maior com tools nativas via `OLLAMA_CHAT_MODEL`.
+- Testes: 403 passando.
+
+## Atualização: Reconexão de banco na Pluggy sem duplicar histórico
+
+- Causa da falha de sync em 15/12: as credenciais do homeserver foram trocadas e os itens/contas antigos não existem para o novo app Pluggy (`404 Account not found`). O erro 404 agora orienta a reconectar o banco em Contas.
+- `importar_contas`: ao conectar um item novo cujo banco (nome do conector) tem um grupo com item que a Pluggy responde 404, o grupo e as subcontas são reaproveitados (`revinculadas`): troca `pluggy_item_id`/`pluggy_account_id` mantendo histórico e data de importação. Cartão casa pelo final; ambiguidade → cria conta nova.
+- `sincronizar_conta`: lançamentos gravados na janela cujo id não veio mais e que batem em (data, valor, descrição do banco) com um lançamento de id novo são adotados (`adotadas`) em vez de duplicados.
+- `_grupo_do_item`: se as subcontas já importadas do item estão todas em um único grupo (e as subcontas Pluggy desse grupo são do item), o item é gravado nesse grupo; um grupo vazio registrado para o item (ex.: "MeuPluggy", criado ao reconectar pelo conector MeuPluggy) é apagado. Corrige os grupos vazios na próxima sincronização.
+- Testes: 407 passando.
 
 ## Atualização: Logs da aplicação no Docker
 

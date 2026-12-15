@@ -1,154 +1,155 @@
 """
-Chat financeiro: monta um resumo compacto das finanças (calculado pelo app, não pelo LLM)
-e o usa como contexto para o modelo local responder perguntas.
+Chat financeiro com tools: o prompt de sistema traz só o essencial (data, nomes de contas e
+categorias) e o modelo consulta os dados via function calling (ver `chat_tools`).
 """
 
-from collections import defaultdict
-from datetime import date
+import json
+import logging
+from datetime import date, timedelta
+from typing import AsyncIterator
 
 from dateutil.relativedelta import relativedelta
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import database
+from app.models.categoria import Categoria
+from app.services import chat_tools, ollama
 from app.services.contas import listar_contas
-from app.services.dashboard import resumos_cartoes
-from app.models.transacao import Transacao, StatusTransacao
 
-MESES_RESUMO = 3
-MAX_PROJETADAS = 10
-MAX_TOP_GASTOS = 5
+logger = logging.getLogger(__name__)
+
 MAX_HISTORICO = 6
 MAX_TAMANHO_MENSAGEM = 1000
+MAX_ITERACOES = 5
+DIAS_SEMANA = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
+AVISO = "⚠️"
+AVISO_CORTADA = (
+    f"\n\n{AVISO} Resposta cortada pelo limite de tamanho (OLLAMA_CHAT_NUM_PREDICT). "
+    "Peça uma resposta mais curta ou aumente o limite."
+)
+# Texto que começa assim pode ser uma chamada de tool escrita como texto: só é exibido ao final do turno
+_INICIO_MARCACAO = ("<", "{", "[", "`")
 
 SISTEMA = (
-    "Você é o assistente financeiro do app Willu. Responda em português, de forma breve, "
-    "usando APENAS os dados fornecidos abaixo. Não invente valores; se não souber, diga que "
-    "não há dados. Valores em reais (R$).\n\nDADOS:\n{contexto}"
+    "Você é o assistente financeiro do app Willu. Responda em português, de forma breve e objetiva.\n"
+    "Hoje é {hoje} ({dia_semana}).\n"
+    "Períodos prontos (AAAA-MM-DD): este mês {mes_ini} a {hoje}; mês passado {mp_ini} a {mp_fim}; "
+    "últimos 3 meses completos {u3_ini} a {mp_fim}; este ano {ano_ini} a {hoje}.\n\n"
+    "Regras:\n"
+    "- Use as ferramentas para obter os dados antes de responder; nunca invente valores. "
+    "Não anuncie que vai consultar: chame a ferramenta diretamente. "
+    "Se as ferramentas não trouxerem a informação, diga que não há dados.\n"
+    "- Se o usuário não disser o período, escolha o mais adequado (ex.: últimos 3 meses completos) "
+    "sem perguntar, e informe qual usou.\n"
+    "- Para análises, médias e custos fixos/recorrentes/variáveis use resumo_por_categoria e resumo_mensal. "
+    "Use consultar_transacoes só para buscas específicas. Não liste transações se o usuário não pedir.\n"
+    "- Para o que já aconteceu use status 'Executada'; para previsões/futuro use 'Projetada'.\n"
+    "- Os totais e médias das ferramentas já estão calculados: use-os em vez de calcular você mesmo.\n"
+    "- Valores negativos são despesas e positivos são receitas. Mostre valores como R$ 1.234,56 "
+    "e datas como DD/MM/AAAA.\n"
+    "- Se uma ferramenta devolver 'erro', corrija os argumentos e tente de novo.\n\n"
+    "Contas: {contas}\n"
+    "Categorias: {categorias}"
 )
 
 
-def _brl(v: float) -> str:
-    return f"R$ {v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+def montar_sistema_sync(hoje: date, contas: list[str], categorias: list[str]) -> str:
+    mes_ini = hoje.replace(day=1)
+    mp_fim = mes_ini - timedelta(days=1)
+    return SISTEMA.format(
+        hoje=hoje.isoformat(),
+        dia_semana=DIAS_SEMANA[hoje.weekday()],
+        mes_ini=mes_ini.isoformat(),
+        mp_ini=mp_fim.replace(day=1).isoformat(),
+        mp_fim=mp_fim.isoformat(),
+        u3_ini=(mes_ini - relativedelta(months=3)).isoformat(),
+        ano_ini=hoje.replace(month=1, day=1).isoformat(),
+        contas=", ".join(contas) or "nenhuma cadastrada",
+        categorias=", ".join(categorias) or "nenhuma cadastrada",
+    )
 
 
-def montar_contexto_sync(
-    contas: list[dict], transacoes: list[dict], hoje: date
-) -> str:
-    """
-    contas: [{id, nome, saldo_inicial, cartao?: bool, fatura?: float}] — cartões não têm saldo,
-            só fatura em aberto.
-    transacoes: [{conta_id, descricao, categoria, valor_previsto, valor_realizado,
-                  data_vencimento, data_pagamento, status, transferencia?}] (status: 'Projetada'/'Executada')
-    Transferências (ex: pagamento de fatura) ficam fora de receitas/despesas.
-    """
-    inicio = (hoje.replace(day=1) - relativedelta(months=MESES_RESUMO - 1))
-    linhas = [f"Hoje: {hoje.strftime('%d/%m/%Y')}"]
-
-    correntes = [c for c in contas if not c.get("cartao")]
-    cartoes = [c for c in contas if c.get("cartao")]
-    saldos = {c["id"]: float(c["saldo_inicial"] or 0) for c in correntes}
-    for t in transacoes:
-        if t["status"] == StatusTransacao.EXECUTADA.value and t["conta_id"] in saldos:
-            saldos[t["conta_id"]] += float(t["valor_realizado"] or 0)
-    linhas.append("Saldos atuais:")
-    for c in correntes:
-        linhas.append(f"- {c['nome']}: {_brl(saldos[c['id']])}")
-    if cartoes:
-        linhas.append("Cartões de crédito (fatura em aberto, sai do saldo no vencimento):")
-        for c in cartoes:
-            linhas.append(f"- {c['nome']}: {_brl(float(c.get('fatura') or 0))}")
-    transacoes = [t for t in transacoes if not t.get("transferencia")]
-
-    por_mes: dict[str, dict[str, float]] = defaultdict(lambda: {"receitas": 0.0, "despesas": 0.0})
-    por_categoria: dict[str, float] = defaultdict(float)
-    gastos: list[tuple[float, str, date]] = []
-    for t in transacoes:
-        if t["status"] != StatusTransacao.EXECUTADA.value:
-            continue
-        data = t["data_pagamento"] or t["data_vencimento"]
-        if data < inicio:
-            continue
-        v = float(t["valor_realizado"] or 0)
-        chave = data.strftime("%m/%Y")
-        if v >= 0:
-            por_mes[chave]["receitas"] += v
-        else:
-            por_mes[chave]["despesas"] += -v
-            por_categoria[t["categoria"] or "Sem categoria"] += -v
-            gastos.append((-v, t["descricao"], data))
-
-    linhas.append(f"Resumo mensal (últimos {MESES_RESUMO} meses, executadas):")
-    for chave in sorted(por_mes, key=lambda k: (k[3:], k[:2])):
-        m = por_mes[chave]
-        linhas.append(f"- {chave}: receitas {_brl(m['receitas'])}, despesas {_brl(m['despesas'])}")
-
-    if por_categoria:
-        linhas.append("Despesas por categoria no período:")
-        for nome, total in sorted(por_categoria.items(), key=lambda x: -x[1])[:8]:
-            linhas.append(f"- {nome}: {_brl(total)}")
-
-    if gastos:
-        linhas.append("Maiores gastos:")
-        for v, desc, d in sorted(gastos, reverse=True)[:MAX_TOP_GASTOS]:
-            linhas.append(f"- {d.strftime('%d/%m')} {desc[:40]}: {_brl(v)}")
-
-    projetadas = sorted(
-        (t for t in transacoes
-         if t["status"] == StatusTransacao.PROJETADA.value and t["data_vencimento"] >= hoje),
-        key=lambda t: t["data_vencimento"],
-    )[:MAX_PROJETADAS]
-    if projetadas:
-        linhas.append("Próximas transações projetadas:")
-        for t in projetadas:
-            linhas.append(
-                f"- {t['data_vencimento'].strftime('%d/%m/%Y')} {t['descricao'][:40]}: "
-                f"{_brl(float(t['valor_previsto']))}"
-            )
-
-    return "\n".join(linhas)
+def _sem_avisos(texto: str) -> str:
+    return "\n".join(linha for linha in texto.splitlines() if not linha.lstrip().startswith(AVISO)).strip()
 
 
 def montar_mensagens_sync(
-    contexto: str, historico: list[dict], pergunta: str
+    sistema: str, historico: list[dict], pergunta: str
 ) -> list[dict]:
     """Monta as mensagens para o modelo, truncando o histórico às últimas mensagens."""
-    validas = [
-        {"role": m["role"], "content": str(m["content"])[:MAX_TAMANHO_MENSAGEM]}
-        for m in historico
-        if m.get("role") in ("user", "assistant") and m.get("content")
-    ][-MAX_HISTORICO:]
+    validas = []
+    for m in historico:
+        if m.get("role") not in ("user", "assistant") or not m.get("content"):
+            continue
+        # Avisos do app (resposta cortada, erro) no histórico fazem o modelo repeti-los
+        conteudo = _sem_avisos(str(m["content"])) if m["role"] == "assistant" else str(m["content"])
+        if conteudo:
+            validas.append({"role": m["role"], "content": conteudo[:MAX_TAMANHO_MENSAGEM]})
     return (
-        [{"role": "system", "content": SISTEMA.format(contexto=contexto)}]
-        + validas
+        [{"role": "system", "content": sistema}]
+        + validas[-MAX_HISTORICO:]
         + [{"role": "user", "content": pergunta[:MAX_TAMANHO_MENSAGEM]}]
     )
 
 
-async def carregar_contexto(db: AsyncSession, hoje: date | None = None) -> str:
+async def carregar_sistema(db: AsyncSession, hoje: date | None = None) -> str:
+    contas = [c.nome_completo for c in await listar_contas(db)]
+    categorias = list((await db.execute(select(Categoria.nome).order_by(Categoria.nome))).scalars().all())
+    return montar_sistema_sync(hoje or date.today(), contas, categorias)
+
+
+async def responder(
+    mensagens: list[dict],
+    hoje: date | None = None,
+    sessao: async_sessionmaker | None = None,
+) -> AsyncIterator[tuple[str, str]]:
+    """
+    Loop de tool calling. Gera ("texto", trecho) para a resposta e ("status", descrição)
+    enquanto o modelo pensa ou consulta dados. Roda fora do request: abre sessão própria.
+    """
     hoje = hoje or date.today()
-    contas = await listar_contas(db)
-    faturas = {r["conta"].id: r["restante"] for r in await resumos_cartoes(db, contas, hoje)}
-    transacoes = (await db.execute(select(Transacao).options(selectinload(Transacao.categoria)))).scalars().all()
-    return montar_contexto_sync(
-        [
-            {"id": c.id, "nome": c.nome_completo, "saldo_inicial": c.saldo_inicial,
-             "cartao": c.is_cartao, "fatura": faturas.get(c.id)}
-            for c in contas
-        ],
-        [
-            {
-                "conta_id": t.conta_id,
-                "descricao": t.descricao,
-                "categoria": t.categoria.nome if t.categoria else None,
-                "valor_previsto": t.valor_previsto,
-                "valor_realizado": t.valor_realizado,
-                "data_vencimento": t.data_vencimento,
-                "data_pagamento": t.data_pagamento,
-                "status": t.status.value,
-                "transferencia": t.transferencia,
-            }
-            for t in transacoes
-        ],
-        hoje,
-    )
+    sessao = sessao or database.async_session
+    mensagens = list(mensagens)
+    for iteracao in range(MAX_ITERACOES):
+        # Última rodada sem tools força uma resposta final
+        tools = chat_tools.TOOLS if iteracao < MAX_ITERACOES - 1 else None
+        texto = ""
+        exibido = False
+        cortada = False
+        chamadas: list[dict] = []
+        yield "status", "Pensando…"
+        async for tipo, valor in ollama.chat_stream(mensagens, tools=tools):
+            if tipo == "texto":
+                texto += valor
+                if exibido:
+                    yield "texto", valor
+                elif texto.strip() and not texto.lstrip().startswith(_INICIO_MARCACAO):
+                    exibido = True
+                    yield "texto", texto
+            elif tipo == "tool_calls":
+                chamadas.extend(valor)
+            elif tipo == "cortado":
+                cortada = True
+        if not chamadas and not exibido and tools:
+            chamadas = chat_tools.chamadas_no_texto_sync(texto)
+            if chamadas:
+                logger.debug("Tool calls extraídas do texto: %s", texto)
+                texto = ""
+        if not chamadas:
+            if not exibido and texto.strip():
+                yield "texto", texto
+            if cortada:
+                yield "texto", AVISO_CORTADA
+            return
+        mensagens.append({"role": "assistant", "content": texto, "tool_calls": chamadas})
+        async with sessao() as db:
+            for chamada in chamadas:
+                funcao = chamada.get("function") or {}
+                nome, args = funcao.get("name", ""), funcao.get("arguments") or {}
+                yield "status", chat_tools.descrever_sync(nome, args)
+                resultado = await chat_tools.executar(db, nome, args, hoje)
+                logger.debug("Tool %s(%s) -> %s", nome, json.dumps(args, ensure_ascii=False), resultado)
+                mensagens.append({"role": "tool", "tool_name": nome, "content": resultado})
+        if exibido:
+            yield "texto", "\n\n"

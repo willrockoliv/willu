@@ -74,7 +74,8 @@
                     const d = await p.json();
                     falhas = 0;
                     texto += d.texto;
-                    resp.textContent = texto || '…';
+                    resp.textContent = texto || ('… ' + (d.status || ''));
+                    if (texto && d.status) resp.textContent += '\n\n… ' + d.status;
                     box.scrollTop = box.scrollHeight;
                     if (d.concluido) break;
                 } catch (err) {
@@ -84,8 +85,8 @@
             }
         } catch (err) {
             texto = texto || ('⚠️ Erro ao contatar o servidor: ' + err.message);
-            resp.textContent = texto;
         }
+        resp.textContent = texto || '(sem resposta)';
         historico.push({ role: 'user', content: pergunta }, { role: 'assistant', content: texto });
         btn.disabled = false;
         input.focus();
