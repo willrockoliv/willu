@@ -2,7 +2,7 @@
 {% block title %}Chat - Willu{% endblock %}
 
 {% block content %}
-<div class="space-y-4 max-w-3xl mx-auto">
+<div class="space-y-4 max-w-3xl lg:max-w-5xl xl:max-w-6xl mx-auto">
     <div class="flex items-start justify-between gap-2">
         <div>
             <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Chat financeiro</h1>
@@ -26,6 +26,40 @@
     </form>
 </div>
 
+<style>
+    .chat-md > * + * { margin-top: 0.5rem; }
+    .chat-md h1, .chat-md h2, .chat-md h3, .chat-md h4 { font-weight: 600; line-height: 1.3; }
+    .chat-md h1 { font-size: 1.25rem; }
+    .chat-md h2 { font-size: 1.125rem; }
+    .chat-md h3, .chat-md h4 { font-size: 1rem; }
+    .chat-md ul { list-style: disc; padding-left: 1.25rem; }
+    .chat-md ol { list-style: decimal; padding-left: 1.25rem; }
+    .chat-md li + li, .chat-md li > ul, .chat-md li > ol { margin-top: 0.125rem; }
+    .chat-md a { color: #0284c7; text-decoration: underline; }
+    .dark .chat-md a { color: #38bdf8; }
+    .chat-md blockquote { border-left: 3px solid #9ca3af; padding-left: 0.75rem; color: #6b7280; }
+    .dark .chat-md blockquote { color: #9ca3af; }
+    .chat-md hr { border-top: 1px solid #d1d5db; }
+    .dark .chat-md hr { border-color: #4b5563; }
+    .chat-md code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8125rem; background: rgba(0,0,0,0.06); padding: 0.1rem 0.3rem; border-radius: 0.25rem; }
+    .dark .chat-md code { background: rgba(255,255,255,0.1); }
+    .chat-md pre { background: #1f2937; color: #e5e7eb; padding: 0.75rem; border-radius: 0.5rem; overflow-x: auto; }
+    .dark .chat-md pre { background: #111827; }
+    .chat-md pre code { background: none; padding: 0; color: inherit; }
+    .chat-md .chat-tabela { overflow-x: auto; }
+    .chat-md table { border-collapse: collapse; width: max-content; min-width: 100%; }
+    .chat-md th, .chat-md td { border: 1px solid #d1d5db; padding: 0.25rem 0.5rem; text-align: left; }
+    .dark .chat-md th, .dark .chat-md td { border-color: #4b5563; }
+    .chat-md th { background: rgba(0,0,0,0.05); font-weight: 600; }
+    .dark .chat-md th { background: rgba(255,255,255,0.06); }
+    .chat-md td[align="right"], .chat-md th[align="right"] { text-align: right; }
+    .chat-md td[align="center"], .chat-md th[align="center"] { text-align: center; }
+    .chat-md .chat-grafico { position: relative; height: 16rem; min-width: 16rem; }
+    .chat-md .chat-diagrama { overflow-x: auto; }
+    .chat-md .chat-diagrama svg { max-width: 100%; height: auto; margin: 0 auto; }
+    .chat-md .katex-display { overflow-x: auto; overflow-y: hidden; }
+</style>
+
 <script>
 (function () {
     const root = "{{ request.scope.root_path }}";
@@ -35,18 +69,178 @@
     const btn = document.getElementById('chat-enviar');
     let historico = [];
 
+    let graficos = [];
+    let seq = 0;
+
+    // Scripts carregados aqui (e não no <head>) porque a navegação com hx-boost não processa o <head>
+    function carregar(src) {
+        return new Promise((ok, falha) => {
+            const s = document.createElement('script');
+            s.src = src;
+            s.onload = ok;
+            s.onerror = () => falha(new Error('falha ao carregar ' + src));
+            document.head.appendChild(s);
+        });
+    }
+    if (!document.getElementById('katex-css')) {
+        const css = document.createElement('link');
+        css.id = 'katex-css';
+        css.rel = 'stylesheet';
+        css.href = 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css';
+        document.head.appendChild(css);
+    }
+    const libs = window.__chatLibs = window.__chatLibs || Promise.all([
+        window.marked ? null : carregar('https://cdn.jsdelivr.net/npm/marked@14.1.4/marked.min.js'),
+        window.DOMPurify ? null : carregar('https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js'),
+        window.katex ? null : carregar('https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js'),
+        window.mermaid ? null : carregar('https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js'),
+    ]).then(() => {
+        const katexHtml = (tex, display) => katex.renderToString(tex, { displayMode: display, throwOnError: false });
+        // Só $$…$$, \[…\] e \(…\): "$" simples colidiria com valores em R$
+        marked.use({
+            gfm: true,
+            breaks: true,
+            extensions: [
+                {
+                    name: 'mathBlock', level: 'block',
+                    start(src) {
+                        const m = src.match(/(^|\n)(\$\$|\\\[)/);
+                        return m ? m.index + m[1].length : undefined;
+                    },
+                    tokenizer(src) {
+                        const m = /^(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\])[ \t]*(?:\n|$)/.exec(src);
+                        if (m) return { type: 'mathBlock', raw: m[0], text: (m[1] ?? m[2]).trim() };
+                    },
+                    renderer: (t) => katexHtml(t.text, true),
+                },
+                {
+                    name: 'mathInline', level: 'inline',
+                    start: (src) => src.match(/\$\$|\\\(/)?.index,
+                    tokenizer(src) {
+                        const m = /^(?:\$\$([\s\S]+?)\$\$|\\\(([\s\S]+?)\\\))/.exec(src);
+                        if (m) return { type: 'mathInline', raw: m[0], text: (m[1] ?? m[2]).trim() };
+                    },
+                    renderer: (t) => katexHtml(t.text, false),
+                },
+            ],
+        });
+        DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+            if (node.tagName === 'A') {
+                node.setAttribute('target', '_blank');
+                node.setAttribute('rel', 'noopener noreferrer');
+            }
+        });
+    });
+
+    const escuro = () => document.documentElement.classList.contains('dark');
+
+    function renderMarkdown(el, texto) {
+        el.innerHTML = DOMPurify.sanitize(marked.parse(texto));
+        el.querySelectorAll('table').forEach((t) => {
+            const w = document.createElement('div');
+            w.className = 'chat-tabela';
+            t.replaceWith(w);
+            w.appendChild(t);
+        });
+    }
+
+    function erroBloco(pre, msg) {
+        const e = document.createElement('div');
+        e.className = 'text-xs text-amber-600 dark:text-amber-400 mt-1';
+        e.textContent = '⚠️ ' + msg;
+        pre.after(e);
+    }
+
+    function configGrafico(cfg) {
+        // tolera {labels, datasets} sem o envelope {type, data}
+        if (!cfg.data && (cfg.labels || cfg.datasets)) cfg = { type: cfg.type || 'bar', data: { labels: cfg.labels, datasets: cfg.datasets } };
+        cfg.type = cfg.type || 'bar';
+        cfg.options = Object.assign({ responsive: true, maintainAspectRatio: false }, cfg.options || {});
+        const cor = escuro() ? '#e5e7eb' : '#374151';
+        const grade = escuro() ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)';
+        cfg.options.color = cfg.options.color || cor;
+        if (!['pie', 'doughnut', 'polarArea', 'radar'].includes(cfg.type)) {
+            cfg.options.scales = cfg.options.scales || {};
+            for (const eixo of ['x', 'y']) {
+                const s = cfg.options.scales[eixo] = cfg.options.scales[eixo] || {};
+                s.ticks = Object.assign({ color: cor }, s.ticks);
+                s.grid = Object.assign({ color: grade }, s.grid);
+            }
+        }
+        return cfg;
+    }
+
+    async function renderRicos(el) {
+        for (const code of el.querySelectorAll('pre > code')) {
+            const pre = code.parentElement;
+            const lang = (code.className.match(/language-(\S+)/) || [])[1];
+            const fonte = code.textContent;
+            if (lang === 'mermaid') {
+                try {
+                    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: escuro() ? 'dark' : 'default' });
+                    const { svg } = await mermaid.render('chat-mermaid-' + (++seq), fonte);
+                    const d = document.createElement('div');
+                    d.className = 'chat-diagrama';
+                    // securityLevel 'strict' já sanitiza o SVG (DOMPurify removeria os rótulos em foreignObject)
+                    d.innerHTML = svg;
+                    pre.replaceWith(d);
+                } catch (err) {
+                    document.getElementById('dchat-mermaid-' + seq)?.remove();
+                    erroBloco(pre, 'Diagrama inválido: ' + (err.message || err));
+                }
+            } else if (lang === 'chart' || lang === 'chartjs') {
+                try {
+                    const d = document.createElement('div');
+                    d.className = 'chat-grafico';
+                    const canvas = document.createElement('canvas');
+                    d.appendChild(canvas);
+                    const cfg = configGrafico(JSON.parse(fonte));
+                    pre.replaceWith(d);
+                    el.classList.add('w-full');
+                    graficos.push(new Chart(canvas, cfg));
+                } catch (err) {
+                    erroBloco(pre, 'Gráfico inválido: ' + err.message);
+                }
+            }
+        }
+    }
+
     function bolha(papel, texto) {
         const el = document.createElement('div');
         el.className = papel === 'user'
-            ? 'ml-auto max-w-[85%] bg-primary-600 text-white rounded-lg px-3 py-2 whitespace-pre-wrap'
-            : 'mr-auto max-w-[85%] bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-100 rounded-lg px-3 py-2 whitespace-pre-wrap';
+            ? 'ml-auto max-w-[85%] lg:max-w-[75%] bg-primary-600 text-white rounded-lg px-3 py-2 whitespace-pre-wrap'
+            : 'chat-md mr-auto max-w-[95%] sm:max-w-[85%] bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-100 rounded-lg px-3 py-2';
         el.textContent = texto;
         box.appendChild(el);
         box.scrollTop = box.scrollHeight;
         return el;
     }
 
-    document.getElementById('chat-limpar').onclick = () => { historico = []; box.innerHTML = ''; };
+    async function exibir(el, texto, status, final) {
+        try {
+            await libs;
+        } catch (err) {
+            el.textContent = texto + (status ? '\n\n… ' + status : '');
+            el.classList.add('whitespace-pre-wrap');
+            return;
+        }
+        renderMarkdown(el, texto);
+        if (status) {
+            const s = document.createElement('p');
+            s.className = 'text-xs text-gray-500 dark:text-gray-400 italic';
+            s.textContent = '… ' + status;
+            el.appendChild(s);
+        }
+        if (final) await renderRicos(el);
+        box.scrollTop = box.scrollHeight;
+    }
+
+    document.getElementById('chat-limpar').onclick = () => {
+        graficos.forEach((g) => g.destroy());
+        graficos = [];
+        historico = [];
+        box.innerHTML = '';
+    };
 
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -74,10 +268,8 @@
                     const d = await p.json();
                     falhas = 0;
                     texto += d.texto;
-                    resp.textContent = texto || ('… ' + (d.status || ''));
-                    if (texto && d.status) resp.textContent += '\n\n… ' + d.status;
-                    box.scrollTop = box.scrollHeight;
                     if (d.concluido) break;
+                    await exibir(resp, texto, texto ? d.status : (d.status || ' '), false);
                 } catch (err) {
                     // tolera quedas curtas de rede (ex.: iOS); a geração continua no servidor
                     if (++falhas >= 15) throw err;
@@ -86,7 +278,7 @@
         } catch (err) {
             texto = texto || ('⚠️ Erro ao contatar o servidor: ' + err.message);
         }
-        resp.textContent = texto || '(sem resposta)';
+        await exibir(resp, texto || '(sem resposta)', '', true);
         historico.push({ role: 'user', content: pergunta }, { role: 'assistant', content: texto });
         btn.disabled = false;
         input.focus();

@@ -1,7 +1,15 @@
 # 📋 Willu — Registro de Progresso
 
-> Última atualização: chat financeiro com tool calling
+> Última atualização: renderização rica (Markdown) no chat
 > Propósito: Servir de contexto para LLMs nas próximas iterações de desenvolvimento.
+
+## Atualização: Renderização rica das respostas do chat
+
+- `chat.html` renderiza a resposta do modelo como Markdown (marked + DOMPurify): títulos, listas, tabelas (com rolagem horizontal), código, links (abrem em nova aba).
+- Blocos ` ```chart ` (JSON do Chart.js) viram gráficos; ` ```mermaid ` viram diagramas (securityLevel `strict`); `$$…$$`, `\[…\]` e `\(…\)` viram fórmulas KaTeX (`$` simples não, por causa de `R$`). Gráficos/diagramas só são renderizados ao fim da resposta; JSON/diagrama inválido mantém o código e mostra aviso.
+- Bibliotecas carregadas via CDN dentro do bloco do template (o `<head>` não é processado na navegação com `hx-boost`).
+- Prompt de sistema orienta o modelo a usar Markdown, tabelas, ` ```chart ` e ` ```mermaid `.
+- Testes: 408 passando (+1 em `test_ollama`).
 
 ## Atualização: Chat financeiro com tools (function calling)
 

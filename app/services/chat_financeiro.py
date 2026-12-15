@@ -48,7 +48,11 @@ SISTEMA = (
     "- Os totais e médias das ferramentas já estão calculados: use-os em vez de calcular você mesmo.\n"
     "- Valores negativos são despesas e positivos são receitas. Mostre valores como R$ 1.234,56 "
     "e datas como DD/MM/AAAA.\n"
-    "- Se uma ferramenta devolver 'erro', corrija os argumentos e tente de novo.\n\n"
+    "- Se uma ferramenta devolver 'erro', corrija os argumentos e tente de novo.\n"
+    "- Formate a resposta em Markdown; use tabelas para comparar valores. Se o usuário pedir um gráfico, "
+    "responda com um bloco ```chart contendo JSON do Chart.js, ex.: "
+    '{{"type":"bar","data":{{"labels":["Jan","Fev"],"datasets":[{{"label":"Gastos","data":[100,200]}}]}}}}. '
+    "Para diagramas use um bloco ```mermaid.\n\n"
     "Contas: {contas}\n"
     "Categorias: {categorias}"
 )
