@@ -10,6 +10,7 @@ Aplicação web de finanças pessoais com foco em **projeção de saldo futuro**
 - 🏷️ **Gastos por categoria** — Ranking com barras e % (data da compra, corrente + cartão, sem pagamentos de fatura); clique filtra a lista de transações do dashboard
 - 📅 **Calendário Financeiro** — Visão mensal com alertas para dias negativos ou de alto impacto
 - 🔮 **Projeção Inteligente** — Transações fixas repetem mensalmente, recorrentes projetam parcelas restantes, variáveis usam média mensal histórica
+- 🎛️ **Gerenciar projeções** — Ocultar séries automáticas, incluir projeções manuais (única, mensal ou anual), ajustar valores e revisar **sugestões da IA** (aprovar/reprovar com motivo; a IA lembra das decisões)
 - ➕ **Entrada Rápida** — FAB (Floating Action Button) para cadastro ágil de transações
 - 📂 **Importação de Extratos** — Suporte para arquivos `.ofx` e `.csv` com detecção de duplicatas
 - 🧠 **Conciliação Inteligente** — Motor de matching: Dicionário → Fuzzy → Palavras-chave
@@ -183,6 +184,7 @@ pytest tests/ -v
 | `test_fatura.py` | 16 | Ciclos de fatura, projeção de faturas no vencimento (pagamentos e projetadas), resumo do cartão |
 | `test_transferencias.py` | 6 | Detecção e pareamento de pagamentos de fatura |
 | `test_dashboard.py` | 11 | Seleção de contas, saldo livre, ranking de categorias, lista paginada, partials multi-conta |
+| `test_sugestoes_projecao.py` | 29 | Sugestões da IA: candidatos, filtro de memória, curadoria do modelo, fallback sem Ollama, tools do chat |
 
 > Testes unitários usam funções `_sync` (sem banco). Testes de integração usam SQLite in-memory via fixtures do `conftest.py`.
 
@@ -202,13 +204,15 @@ willu/
 │   ├── schemas/                 # Schemas Pydantic (Create, Update, Read)
 │   ├── routers/
 │   │   ├── dashboard.py         # GET / (dashboard), /api/projecao, /api/calendario, /api/dashboard/transacoes
+│   │   ├── projecoes.py         # /api/projecoes: painel, ocultar, projeções manuais, sugestões da IA e memória
 │   │   ├── contas.py            # CRUD /contas/ (subcontas) + /contas/grupos (contas pai)
 │   │   ├── categorias.py        # CRUD /categorias/ + /categorias/options
 │   │   ├── transacoes.py        # CRUD /transacoes/ + modal form
 │   │   ├── importacao.py        # /importacao/ + upload + confirmar + confirmar-todas
 │   │   └── chat.py              # /chat/ + /chat/enviar (background + polling)
 │   ├── services/
-│   │   ├── projecao.py          # Projeção inteligente (fixas, recorrentes, variáveis por média), multi-conta
+│   │   ├── projecao.py          # Projeção inteligente (fixas, recorrentes, variáveis por média), multi-conta, ajustes do usuário
+│   │   ├── sugestoes_projecao.py # Sugestões da IA: candidatos do histórico, memória de decisões, curadoria do modelo
 │   │   ├── fatura.py            # Ciclos de fatura, faturas no vencimento, resumo do cartão
 │   │   ├── transferencias.py    # Pagamentos de fatura como transferência
 │   │   ├── dashboard.py         # Filtro de contas, gastos por categoria/natureza, lista paginada
@@ -272,6 +276,17 @@ O sistema gera transações virtuais futuras com base na natureza da categoria:
 | **Esporádica** | **Não projeta** — gastos imprevisíveis/únicos |
 
 O horizonte de projeção é configurável no dashboard (30, 60, 90, 180 dias ou 1 ano).
+
+Ajustes automáticos: transferências entre contas próprias não geram projeção; Fixas da mesma categoria que se alternam (a descrição mudou) viram uma série só; Fixas sem lançamento real no mês atual nem nos 2 anteriores ficam pausadas; médias usam o nome da categoria.
+
+### Gerenciar projeções
+
+No card **Projeção de Saldo**, o menu **⋯** de cada item da lista e o painel **Gerenciar projeções** permitem:
+
+- **Não projetar mais** uma série automática (fixa, parcelada ou média) — reversível pelo aviso "Desfazer" ou pela chave liga/desliga do painel.
+- **Ajustar valor**: cria uma projeção manual no lugar da automática (excluir a manual devolve a automática).
+- **+ Nova projeção**: entrada ou saída única, mensal ou anual (sem fim, até uma data ou N vezes), com prévia das datas. Em cartão, entra na fatura.
+- **✨ Sugestões da IA** (botão no painel ou pedindo no chat): o app encontra no histórico o que a projeção não cobre (gastos anuais, assinaturas em categoria não projetada, parcelas sem série) e o modelo escolhe e explica até 5. Pendentes **não entram no saldo** — aparecem como prévia (linha tracejada no gráfico). Aprovar cria uma projeção manual; reprovar aceita um motivo ("Não se repete" e "Cancelei" bloqueiam de vez; os demais só voltam se o valor mudar mais de 20% ou após 6 meses). A **Memória da IA** lista as decisões e permite esquecer uma.
 
 ### Cartão de crédito: caixa × competência
 

@@ -6,7 +6,7 @@ Usa httpx.AsyncClient com SQLite in-memory via fixtures de conftest.py.
 import json
 import pytest
 import httpx
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -1164,3 +1164,168 @@ class TestEdicaoRapidaELista:
         texto = (await client.get("/transacoes/lista?busca=super")).text
         assert "Supermercado Extra" in texto and "Aluguel" not in texto
         assert "Aluguel" in (await client.get("/transacoes/lista?busca=")).text
+
+
+# ───────────────────────────── Gerenciar projeções ─────────────────────────────
+
+
+class TestGerenciarProjecoesAPI:
+    """Ocultar séries, projeções manuais, ajustar valor e sugestões da IA (painel, lista e ações)."""
+
+    @staticmethod
+    def _gatilhos(response) -> dict:
+        return json.loads(response.headers["HX-Trigger"])
+
+    async def _conta_com_fixa(self, client):
+        from app.models.transacao import StatusTransacao, Transacao
+
+        await client.post("/contas/", data={"nome": "Nubank", "saldo_inicial": "1000"})
+        await client.post("/categorias/", data={"nome": "Telefone", "tipo": "Despesa", "natureza": "Fixa"})
+        hoje = date.today()
+        async with async_session_test() as session:
+            session.add(Transacao(conta_id=1, categoria_id=1, descricao="CLARO", valor_previsto=-180, valor_realizado=-180,
+                                  data_vencimento=hoje, data_pagamento=hoje, status=StatusTransacao.EXECUTADA))
+            await session.commit()
+
+    async def _lista(self, client) -> str:
+        return (await client.get("/api/projecao-lista?conta_id=1&dias_futuro=62")).text
+
+    @pytest.mark.asyncio
+    async def test_ocultar_serie_e_desfazer(self, client):
+        await self._conta_com_fixa(client)
+        assert "CLARO (projeção)" in await self._lista(client)
+
+        resposta = await client.post("/api/projecoes/ocultas", data={"conta_id": "1", "chave": "fixa:1:claro", "rotulo": "CLARO"})
+        gatilhos = self._gatilhos(resposta)
+        assert gatilhos["projecaoAtualizada"] is True
+        desfazer = gatilhos["willuToast"]["desfazer"]
+        assert (desfazer["metodo"], desfazer["url"]) == ("DELETE", "/api/projecoes/ocultas/1")
+        assert "CLARO (projeção)" not in await self._lista(client)
+
+        refazer = self._gatilhos(await client.delete(desfazer["url"]))["willuToast"]["desfazer"]
+        assert "CLARO (projeção)" in await self._lista(client)
+        assert refazer["valores"] == {"conta_id": 1, "chave": "fixa:1:claro", "rotulo": "CLARO"}
+
+    @pytest.mark.asyncio
+    async def test_projecao_manual_valida_cria_edita_e_exclui(self, client):
+        from app.models.projecao import ProjecaoManual
+
+        await client.post("/contas/", data={"nome": "Nubank", "saldo_inicial": "1000"})
+        invalida = await client.post("/api/projecoes/manual", data={"conta_id": "1", "descricao": " ", "valor": "", "data_inicio": date.today().isoformat()})
+        assert invalida.headers["HX-Retarget"] == "#modal-projecao-body"
+        assert "Informe uma descrição." in invalida.text and "Informe um valor maior que zero." in invalida.text
+
+        inicio = date.today().replace(day=1) + timedelta(days=40)
+        dados = {"conta_id": "1", "descricao": "Freela", "tipo": "entrada", "valor": "1.500,00",
+                 "data_inicio": inicio.isoformat(), "frequencia": "Mensal", "termina": "n", "repeticoes": "2"}
+        criada = await client.post("/api/projecoes/manual", data=dados)
+        assert self._gatilhos(criada)["projecaoFormSalvo"] is True
+        async with async_session_test() as session:
+            manual = await session.get(ProjecaoManual, 1)
+            assert (float(manual.valor), manual.repeticoes, manual.data_fim) == (1500.0, 2, None)
+        lista = await self._lista(client)
+        assert lista.count("Freela") >= 1 and "manual" in lista and 'data-manual-id="1"' in lista
+
+        assert "Editar projeção" in (await client.get("/api/projecoes/manual/form?id=1")).text
+        await client.put("/api/projecoes/manual/1", data={**dados, "tipo": "saida", "valor": "200"})
+        async with async_session_test() as session:
+            assert float((await session.get(ProjecaoManual, 1)).valor) == -200.0
+
+        desfazer = self._gatilhos(await client.delete("/api/projecoes/manual/1"))["willuToast"]["desfazer"]
+        assert 'data-manual-id' not in await self._lista(client)
+        await client.request(desfazer["metodo"], desfazer["url"], data=desfazer["valores"])
+        async with async_session_test() as session:
+            restaurada = (await session.execute(select(ProjecaoManual))).scalar_one()
+            assert (restaurada.descricao, float(restaurada.valor), restaurada.repeticoes) == ("Freela", -200.0, 2)
+
+    @pytest.mark.asyncio
+    async def test_ajustar_valor_substitui_serie_e_excluir_reativa(self, client):
+        from app.models.projecao import ProjecaoOculta
+
+        await self._conta_com_fixa(client)
+        form = (await client.get("/api/projecoes/manual/form?conta_id=1&chave=fixa:1:claro")).text
+        assert "Ajustar valor" in form and "Substitui a projeção automática" in form and 'value="180,00"' in form
+
+        proxima = (date.today().replace(day=1) + timedelta(days=40)).replace(day=5)
+        await client.post("/api/projecoes/manual", data={
+            "conta_id": "1", "categoria_id": "1", "descricao": "CLARO", "tipo": "saida", "valor": "99,90",
+            "data_inicio": proxima.isoformat(), "frequencia": "Mensal", "termina": "sem", "substitui_chave": "fixa:1:claro",
+        })
+        lista = await self._lista(client)
+        assert "CLARO (projeção)" not in lista and "-99.90" in lista
+        async with async_session_test() as session:
+            assert (await session.execute(select(ProjecaoOculta.chave))).scalar_one() == "fixa:1:claro"
+
+        mensagem = self._gatilhos(await client.delete("/api/projecoes/manual/1"))["willuToast"]["mensagem"]
+        assert "voltou a valer" in mensagem
+        assert "CLARO (projeção)" in await self._lista(client)
+
+    @pytest.mark.asyncio
+    async def test_sugestao_aprovar_reprovar_desfazer_e_memoria(self, client):
+        from app.models.projecao import FrequenciaProjecao, ProjecaoManual, StatusSugestao, SugestaoProjecao
+
+        await self._conta_com_fixa(client)
+        inicio = date.today() + timedelta(days=10)
+        async with async_session_test() as session:
+            session.add(SugestaoProjecao(
+                chave="anual:1:ipva", tipo="anual", conta_id=1, descricao="IPVA", titulo="IPVA 2027",
+                justificativa="Pago em janeiro.", valor=-1850, frequencia=FrequenciaProjecao.ANUAL,
+                data_inicio=inicio, evidencias=[{"data": "2026-01-20", "valor": -1800}],
+            ))
+            await session.commit()
+
+        assert "Sugestão da IA" in await self._lista(client)
+        assert "1 sugestão da IA pendente" in (await client.get("/")).text
+        painel = (await client.get("/api/projecoes/painel?conta_ids=1")).text
+        assert "IPVA 2027" in painel and "Automáticas · Fixas" in painel and "CLARO" in painel
+
+        desfazer = self._gatilhos(await client.post("/api/projecoes/sugestoes/1/aprovar"))["willuToast"]["desfazer"]
+        async with async_session_test() as session:
+            manual = (await session.execute(select(ProjecaoManual))).scalar_one()
+            assert (manual.sugestao_id, manual.descricao, float(manual.valor)) == (1, "IPVA", -1850.0)
+        assert "aprovada da IA" in await self._lista(client)
+
+        await client.post(desfazer["url"])
+        await client.post("/api/projecoes/sugestoes/1/reprovar", data={"motivo_codigo": "nao_repete", "motivo_texto": "vendi o carro"})
+        async with async_session_test() as session:
+            sugestao = await session.get(SugestaoProjecao, 1)
+            assert (sugestao.status, sugestao.motivo_codigo, sugestao.motivo_texto) == (StatusSugestao.REPROVADA, "nao_repete", "vendi o carro")
+            assert (await session.execute(select(ProjecaoManual))).first() is None
+        painel = (await client.get("/api/projecoes/painel?conta_ids=1")).text
+        assert "Não se repete" in painel and "vendi o carro" in painel
+
+        await client.post("/api/projecoes/memoria/1/esquecer")
+        assert "vendi o carro" not in (await client.get("/api/projecoes/painel?conta_ids=1")).text
+        await client.post("/api/projecoes/memoria/1/lembrar")
+        assert "vendi o carro" in (await client.get("/api/projecoes/painel?conta_ids=1")).text
+
+    @pytest.mark.asyncio
+    async def test_pedir_sugestoes_roda_em_background(self, client, monkeypatch):
+        import asyncio
+        from app.models.projecao import SugestaoProjecao
+        from app.models.transacao import StatusTransacao, Transacao
+        from app.services import sugestoes_projecao
+        from app.services.projecao import _add_months
+
+        monkeypatch.setattr(sugestoes_projecao, "SESSAO", async_session_test)
+        await client.post("/contas/", data={"nome": "Nubank", "saldo_inicial": "1000"})
+        hoje = date.today()
+        async with async_session_test() as session:
+            for meses, valor in ((-23, -1700), (-11, -1800)):
+                dia = _add_months(hoje, meses)
+                session.add(Transacao(conta_id=1, descricao="IPVA", valor_previsto=valor, valor_realizado=valor,
+                                      data_vencimento=dia, data_pagamento=dia, status=StatusTransacao.EXECUTADA))
+            await session.commit()
+
+        status = (await client.post("/api/projecoes/sugestoes", data={"conta_ids": "1"})).text
+        url = status.split('hx-get="')[1].split('"')[0]
+        for _ in range(100):
+            resposta = await client.get(url)
+            if "HX-Trigger" in resposta.headers:
+                break
+            await asyncio.sleep(0.02)
+        mensagem = self._gatilhos(resposta)["willuToast"]["mensagem"]
+        assert "1 nova sugestão" in mensagem and "sem análise" in mensagem
+        async with async_session_test() as session:
+            sugestao = (await session.execute(select(SugestaoProjecao))).scalar_one()
+            assert (sugestao.tipo, float(sugestao.valor), sugestao.data_inicio) == ("anual", -1800.0, _add_months(hoje, 1))

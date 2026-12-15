@@ -97,11 +97,13 @@ async def chat_stream(
     tools: list[dict] | None = None,
     modelo: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    formato: str | dict | None = None,
 ) -> AsyncIterator[tuple[str, str | list]]:
     """
     Chamada streaming (sem semáforo: envolva com `reservar_chat`). Gera eventos
     ("texto", str), ("pensando", str), ("tool_calls", list) e ("cortado", "") quando o limite
-    de tokens (num_predict) interrompe a resposta. Levanta OllamaIndisponivel em falhas.
+    de tokens (num_predict) interrompe a resposta. `formato` ("json" ou JSON Schema) restringe a saída.
+    Levanta OllamaIndisponivel em falhas.
     """
     s = get_settings()
     if not s.OLLAMA_ENABLED:
@@ -119,6 +121,8 @@ async def chat_stream(
     }
     if tools:
         payload["tools"] = tools
+    if formato:
+        payload["format"] = formato
     try:
         async with _cliente(transport, timeout=max(s.OLLAMA_TIMEOUT, 180.0)) as client:
             async with client.stream("POST", "/api/chat", json=payload) as resp:

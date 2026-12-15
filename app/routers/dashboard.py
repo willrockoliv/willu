@@ -2,9 +2,11 @@ from datetime import date, timedelta
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
+from app.models.projecao import ROTULOS_MOTIVO, StatusSugestao, SugestaoProjecao
 from app.services import dashboard as svc
 from app.services.projecao import calcular_projecao, carregar_contas
 
@@ -24,6 +26,13 @@ async def _selecao(db: AsyncSession, conta_ids: list[int], conta_id: int | None)
     ids_todas = [c.id for c in todas]
     ids = svc.resolver_selecao_sync(ids_todas, conta_ids, conta_id)
     return [c for c in todas if c.id in ids], ids, len(ids) == len(ids_todas)
+
+
+async def _sugestoes_pendentes(db: AsyncSession, ids: list[int]) -> int:
+    return (await db.execute(
+        select(func.count(SugestaoProjecao.id))
+        .where(SugestaoProjecao.status == StatusSugestao.PENDENTE, SugestaoProjecao.conta_id.in_(ids or [0]))
+    )).scalar() or 0
 
 
 def _fim_do_mes(hoje: date) -> date:
@@ -54,15 +63,16 @@ async def dashboard(
 
     contas, ids, todas = await _selecao(db, conta_ids, conta_id)
     dt_inicio, dt_fim = _periodo(data_inicio, data_fim, dias_futuro, hoje)
-    projecao = await calcular_projecao(db, ids, dt_inicio, dt_fim, hoje=hoje)
+    projecao = await calcular_projecao(db, ids, dt_inicio, dt_fim, hoje=hoje, incluir_sugestoes=True)
 
-    saldo_atual = saldo_fim_mes = 0.0
+    saldo_atual = saldo_fim_mes = saldo_fim_mes_sugestoes = 0.0
     fim_mes = _fim_do_mes(hoje).isoformat()
     for p in projecao:
         if p["data"] == hoje.isoformat():
             saldo_atual = p["saldo"]
         if p["data"] == fim_mes:
             saldo_fim_mes = p["saldo"]
+            saldo_fim_mes_sugestoes = p["saldo_com_sugestoes"]
     dias_negativos = sum(1 for p in projecao if p["saldo"] < 0 and p["tipo"] == "projetado")
 
     cartoes = await svc.resumos_cartoes(db, contas, hoje)
@@ -82,6 +92,10 @@ async def dashboard(
             "saldo_livre": svc.saldo_livre_sync(projecao, hoje, faturas_abertas),
             "faturas_abertas": faturas_abertas,
             "saldo_fim_mes": saldo_fim_mes,
+            "saldo_fim_mes_sugestoes": saldo_fim_mes_sugestoes,
+            "sugestoes_pendentes": await _sugestoes_pendentes(db, ids),
+            "tem_previa_sugestoes": any(p["mov_sugestoes"] for p in projecao),
+            "abrir_painel": request.query_params.get("painel") == "projecoes",
             "dias_negativos": dias_negativos,
             "cartoes": cartoes,
             "hoje": hoje,
@@ -128,8 +142,10 @@ async def api_projecao_lista(
     hoje = date.today()
     dt_inicio, dt_fim = _periodo(data_inicio, data_fim, dias_futuro, hoje)
     _, ids, _ = await _selecao(db, conta_ids, conta_id)
-    projecao = await calcular_projecao(db, ids, dt_inicio, dt_fim, hoje=hoje)
-    return templates.TemplateResponse(request, "partials/projecao_lista.html", {"projecao": projecao, "hoje": hoje})
+    projecao = await calcular_projecao(db, ids, dt_inicio, dt_fim, hoje=hoje, incluir_sugestoes=True)
+    return templates.TemplateResponse(
+        request, "partials/projecao_lista.html", {"projecao": projecao, "hoje": hoje, "motivos": ROTULOS_MOTIVO}
+    )
 
 
 @router.get("/api/calendario", response_class=HTMLResponse)

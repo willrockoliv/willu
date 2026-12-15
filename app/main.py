@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 
 from app.config import get_settings
 from app.database import engine, Base
-from app.routers import dashboard, contas, categorias, transacoes, importacao, chat, pluggy, sincronizacao
+from app.routers import dashboard, contas, categorias, transacoes, importacao, chat, pluggy, sincronizacao, projecoes
 from app.services.agendador import loop_agendador
 
 
@@ -47,3 +47,4 @@ app.include_router(importacao.router)
 app.include_router(chat.router)
 app.include_router(pluggy.router)
 app.include_router(sincronizacao.router)
+app.include_router(projecoes.router)

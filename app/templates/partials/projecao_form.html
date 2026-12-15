@@ -1,0 +1,119 @@
+{% set titulos = {'nova': 'Nova projeção', 'editar': 'Editar projeção', 'ajustar': 'Ajustar valor'} %}
+{% set botoes = {'nova': 'Salvar projeção', 'editar': 'Salvar alterações', 'ajustar': 'Substituir projeção'} %}
+{% set campo = 'w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500' %}
+{% set rotulo = 'block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1' %}
+{% macro erro(nome) %}{% if erros.get(nome) %}<p id="erro-{{ nome }}" class="text-xs text-red-600 dark:text-red-400 mt-1">{{ erros[nome] }}</p>{% endif %}{% endmacro %}
+{% macro invalido(nome) %}{% if erros.get(nome) %}aria-invalid="true" aria-describedby="erro-{{ nome }}"{% endif %}{% endmacro %}
+{% set tipo = valores.get('tipo') or 'saida' %}
+{% set frequencia = valores.get('frequencia') or 'Única' %}
+{% set termina = valores.get('termina') or 'sem' %}
+
+<div class="flex items-center justify-between px-5 py-3 border-b border-gray-100 dark:border-gray-700">
+    <h3 id="modal-projecao-titulo" class="text-base font-semibold text-gray-900 dark:text-white">{{ titulos[modo] }}</h3>
+    <button type="button" onclick="fecharModalProjecao()" class="w-10 h-10 -mr-2 rounded-lg text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700" aria-label="Fechar">✕</button>
+</div>
+<form id="form-projecao" hx-{{ metodo }}="{{ acao }}" hx-swap="none" hx-disabled-elt="find button[type=submit]" novalidate class="px-5 py-4 space-y-4">
+    {% if aviso %}
+    <div class="rounded-lg bg-blue-50 dark:bg-blue-900/20 text-xs text-blue-800 dark:text-blue-200 px-3 py-2">{{ aviso }}</div>
+    {% endif %}
+    {% if erros.get('geral') %}<p class="text-xs text-red-600 dark:text-red-400">{{ erros['geral'] }}</p>{% endif %}
+    <input type="hidden" name="substitui_chave" value="{{ valores.get('substitui_chave') or '' }}">
+    <input type="hidden" name="sugestao_id" value="{{ valores.get('sugestao_id') or '' }}">
+
+    <div>
+        <label for="f-descricao" class="{{ rotulo }}">Descrição</label>
+        <input id="f-descricao" name="descricao" type="text" maxlength="255" value="{{ valores.get('descricao') or '' }}"
+            placeholder="Ex.: Freela, IPVA, Mensalidade" class="{{ campo }}" {{ invalido('descricao') }}>
+        {{ erro('descricao') }}
+    </div>
+
+    <div class="grid grid-cols-2 gap-3">
+        <fieldset>
+            <legend class="{{ rotulo }}">Tipo</legend>
+            <div class="grid grid-cols-2 rounded-lg border border-gray-200 dark:border-gray-600 p-0.5 bg-gray-100 dark:bg-gray-700">
+                <label class="cursor-pointer">
+                    <input type="radio" name="tipo" value="saida" class="sr-only peer" {% if tipo == 'saida' %}checked{% endif %} onchange="previewProjecao()">
+                    <span class="block text-center py-1.5 text-xs font-medium rounded-md text-gray-500 dark:text-gray-400 peer-checked:bg-white dark:peer-checked:bg-gray-600 peer-checked:text-red-600 dark:peer-checked:text-red-300 peer-checked:shadow-sm peer-focus-visible:ring-2 peer-focus-visible:ring-primary-500">− Saída</span>
+                </label>
+                <label class="cursor-pointer">
+                    <input type="radio" name="tipo" value="entrada" class="sr-only peer" {% if tipo == 'entrada' %}checked{% endif %} onchange="previewProjecao()">
+                    <span class="block text-center py-1.5 text-xs font-medium rounded-md text-gray-500 dark:text-gray-400 peer-checked:bg-white dark:peer-checked:bg-gray-600 peer-checked:text-accent-600 dark:peer-checked:text-accent-300 peer-checked:shadow-sm peer-focus-visible:ring-2 peer-focus-visible:ring-primary-500">+ Entrada</span>
+                </label>
+            </div>
+        </fieldset>
+        <div>
+            <label for="f-valor" class="{{ rotulo }}">Valor</label>
+            <div class="relative">
+                <span class="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-gray-400">R$</span>
+                <input id="f-valor" name="valor" type="text" inputmode="decimal" value="{{ valores.get('valor') or '' }}" placeholder="0,00"
+                    class="{{ campo }} pl-9 text-right" oninput="previewProjecao()" {{ invalido('valor') }}>
+            </div>
+            {{ erro('valor') }}
+        </div>
+    </div>
+
+    <div class="grid grid-cols-2 gap-3">
+        <div>
+            <label for="f-conta" class="{{ rotulo }}">Conta</label>
+            <select id="f-conta" name="conta_id" class="{{ campo }}" {{ invalido('conta_id') }}>
+                {% for c in contas %}
+                <option value="{{ c.id }}" {% if valores.get('conta_id') | string == c.id | string %}selected{% endif %}>{% if c.is_cartao %}💳{% else %}🏦{% endif %} {{ c.nome_completo }}</option>
+                {% endfor %}
+            </select>
+            {{ erro('conta_id') }}
+        </div>
+        <div>
+            <label for="f-categoria" class="{{ rotulo }}">Categoria <span class="font-normal text-gray-400">(opcional)</span></label>
+            <select id="f-categoria" name="categoria_id" class="{{ campo }}">
+                <option value="">—</option>
+                {% for c in categorias %}
+                <option value="{{ c.id }}" {% if valores.get('categoria_id') | string == c.id | string %}selected{% endif %}>{{ c.nome }}</option>
+                {% endfor %}
+            </select>
+        </div>
+    </div>
+
+    <div class="grid grid-cols-2 gap-3">
+        <div>
+            <label for="f-data" class="{{ rotulo }}">{{ 'Data' if frequencia == 'Única' else 'Primeira data' }}</label>
+            <input id="f-data" name="data_inicio" type="date" value="{{ valores.get('data_inicio') or amanha }}" class="{{ campo }}" oninput="previewProjecao()" {{ invalido('data_inicio') }}>
+            {{ erro('data_inicio') }}
+        </div>
+        <div>
+            <label for="f-frequencia" class="{{ rotulo }}">Repetição</label>
+            <select id="f-frequencia" name="frequencia" class="{{ campo }}" onchange="previewProjecao()">
+                {% for f in frequencias %}
+                <option value="{{ f }}" {% if f == frequencia %}selected{% endif %}>{{ 'Não repete' if f == 'Única' else f }}</option>
+                {% endfor %}
+            </select>
+        </div>
+    </div>
+
+    <fieldset id="f-termina" class="space-y-2 {% if frequencia == 'Única' %}hidden{% endif %}">
+        <legend class="{{ rotulo }}">Termina</legend>
+        <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
+            <input type="radio" name="termina" value="sem" {% if termina == 'sem' %}checked{% endif %} onchange="previewProjecao()"> Sem data para acabar
+        </label>
+        <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
+            <input type="radio" name="termina" value="ate" {% if termina == 'ate' %}checked{% endif %} onchange="previewProjecao()"> Até
+            <input type="date" name="data_fim" value="{{ valores.get('data_fim') or '' }}" aria-label="Data final"
+                class="rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-2 py-1 text-sm"
+                oninput="this.form.termina.value='ate'; previewProjecao()">
+        </label>
+        <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
+            <input type="radio" name="termina" value="n" {% if termina == 'n' %}checked{% endif %} onchange="previewProjecao()"> Depois de
+            <input type="number" name="repeticoes" min="1" max="240" value="{{ valores.get('repeticoes') or '' }}" aria-label="Número de vezes"
+                class="w-20 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-2 py-1 text-sm text-center"
+                oninput="this.form.termina.value='n'; previewProjecao()"> vezes
+        </label>
+        {{ erro('termina') }}
+    </fieldset>
+
+    <p id="f-preview" class="rounded-lg bg-gray-50 dark:bg-gray-900/50 px-3 py-2 text-xs text-gray-600 dark:text-gray-300" aria-live="polite"></p>
+
+    <div class="flex justify-end gap-2 pt-1">
+        <button type="button" onclick="fecharModalProjecao()" class="px-4 py-2 text-sm rounded-lg border border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700">Cancelar</button>
+        <button type="submit" class="px-4 py-2 text-sm rounded-lg bg-primary-600 hover:bg-primary-700 text-white font-medium disabled:opacity-50">{{ botoes[modo] }}</button>
+    </div>
+</form>
+<script>previewProjecao(); focarFormProjecao({{ 'true' if erros else 'false' }});</script>

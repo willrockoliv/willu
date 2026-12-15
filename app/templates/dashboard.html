@@ -130,8 +130,8 @@
     </div>
     {% endmacro %}
 
-    <!-- Cards de Resumo -->
-    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+    <!-- Cards de Resumo (recarregados quando a projeção muda) -->
+    <div id="dashboard-cards" data-atualizavel class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {{ card('Saldo Atual', 'R$ %.2f' | format(saldo_atual), 'accent' if saldo_atual >= 0 else 'red',
                 'Dinheiro em conta corrente hoje (cartões não entram)',
                 '' if tem_corrente else 'Nenhuma conta corrente selecionada') }}
@@ -139,7 +139,8 @@
                 'Saldo atual menos as faturas em aberto dos cartões selecionados',
                 ('Faturas em aberto: R$ %.2f' | format(faturas_abertas)) if cartoes else 'Sem cartões selecionados') }}
         {{ card('Previsão Fim do Mês', 'R$ %.2f' | format(saldo_fim_mes), 'primary' if saldo_fim_mes >= 0 else 'red',
-                'Saldo projetado no último dia do mês, com faturas no vencimento') }}
+                'Saldo projetado no último dia do mês, com faturas no vencimento',
+                ('✨ com sugestões da IA: R$ %.2f' | format(saldo_fim_mes_sugestoes)) if saldo_fim_mes_sugestoes != saldo_fim_mes else '') }}
         {{ card('Dias com Saldo Negativo', dias_negativos, 'accent' if dias_negativos == 0 else 'red',
                 'Dias projetados com saldo abaixo de zero no período') }}
     </div>
@@ -249,6 +250,15 @@
     <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-4 sm:p-6">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div><h2 class="text-lg font-semibold text-gray-900 dark:text-white">Projeção de Saldo</h2><p class="text-xs text-gray-500 dark:text-gray-400">Caixa das contas correntes; faturas dos cartões saem no vencimento</p></div>
+            <div class="flex flex-wrap items-center gap-2">
+            <button type="button" id="btn-painel-projecoes" onclick="abrirPainelProjecoes()" aria-haspopup="dialog" aria-controls="painel-projecoes"
+                class="relative inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"/></svg>
+                Gerenciar projeções
+                <span id="badge-sugestoes" data-atualizavel
+                    class="{% if not sugestoes_pendentes %}hidden{% else %}flex{% endif %} absolute -top-2 -right-2 min-w-[20px] h-5 px-1 rounded-full bg-amber-500 text-white text-[11px] font-bold items-center justify-center"
+                    {% set texto_pendentes = sugestoes_pendentes ~ (' sugestões da IA pendentes' if sugestoes_pendentes != 1 else ' sugestão da IA pendente') %}title="{{ texto_pendentes }}" aria-label="{{ texto_pendentes }}">{{ sugestoes_pendentes }}</span>
+            </button>
             <div class="inline-flex rounded-lg border border-gray-200 dark:border-gray-600 p-0.5 bg-gray-100 dark:bg-gray-700">
                 <button
                     id="btn-view-grafico"
@@ -271,7 +281,17 @@
                     Lista
                 </button>
             </div>
+            </div>
         </div>
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 -mt-2 mb-4 text-[11px] text-gray-500 dark:text-gray-400">
+            <span>Legenda:</span>
+            <span class="px-1.5 rounded bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">automática</span>
+            <span class="px-1.5 rounded bg-teal-100 text-teal-700 dark:bg-teal-900/40 dark:text-teal-300">manual</span>
+            <span class="px-1.5 rounded border border-dashed border-amber-500 text-amber-700 dark:text-amber-300">✨ Sugestão da IA</span>
+            <span class="px-1.5 rounded bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300">💳 fatura</span>
+            <span class="hidden sm:inline">· sugestões pendentes não entram no saldo</span>
+        </div>
+        <script type="application/json" id="projecao-dados" data-atualizavel>{{ projecao | tojson }}</script>
         <!-- Vista Gráfico -->
         <div id="view-grafico" class="h-64 sm:h-80">
             <canvas id="grafico-projecao"></canvas>
@@ -314,6 +334,7 @@
         <h2 class="text-lg font-semibold text-gray-900 dark:text-white mb-4">Calendário Financeiro</h2>
         <div
             id="calendario-container"
+            data-url-inicial="{{ request.scope.root_path }}/api/calendario?{{ contas_qs }}{% if contas_qs %}&{% endif %}ano={{ hoje.year }}&mes={{ hoje.month }}"
             hx-get="{{ request.scope.root_path }}/api/calendario?{{ contas_qs }}{% if contas_qs %}&{% endif %}ano={{ hoje.year }}&mes={{ hoje.month }}"
             hx-trigger="load"
             hx-swap="innerHTML"
@@ -326,6 +347,41 @@
             </div>
         </div>
     </div>
+
+    <!-- Painel "Gerenciar projeções": gaveta lateral (desktop) / folha inferior (mobile) -->
+    <div id="painel-projecoes" class="hidden fixed inset-0 z-[60]" aria-hidden="true">
+        <div class="absolute inset-0 bg-black/40" onclick="fecharPainelProjecoes()"></div>
+        <aside role="dialog" aria-modal="true" aria-labelledby="painel-projecoes-titulo"
+            class="absolute flex flex-col bg-white dark:bg-gray-800 shadow-2xl inset-x-0 bottom-0 min-h-[60vh] max-h-[88vh] rounded-t-2xl sm:min-h-0 sm:inset-y-0 sm:right-0 sm:left-auto sm:max-h-none sm:w-[460px] sm:rounded-none">
+            <div class="sm:hidden mx-auto mt-2 h-1.5 w-10 rounded-full bg-gray-300 dark:bg-gray-600" aria-hidden="true"></div>
+            <div class="flex items-center justify-between px-5 py-3 border-b border-gray-100 dark:border-gray-700">
+                <h2 id="painel-projecoes-titulo" class="text-base font-semibold text-gray-900 dark:text-white">Gerenciar projeções</h2>
+                <button type="button" onclick="fecharPainelProjecoes()" class="w-10 h-10 -mr-2 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700" aria-label="Fechar painel">✕</button>
+            </div>
+            <div id="painel-projecoes-body" class="flex-1 overflow-y-auto px-5 py-4"
+                data-url="{{ request.scope.root_path }}/api/projecoes/painel?{{ contas_qs }}">
+                <div class="flex items-center justify-center py-8">
+                    <svg class="animate-spin h-8 w-8 text-primary-500" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" fill="none"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
+                </div>
+            </div>
+            <div class="px-5 py-3 border-t border-gray-100 dark:border-gray-700" style="padding-bottom: max(0.75rem, env(safe-area-inset-bottom));">
+                <button type="button" onclick="abrirFormProjecao('{{ request.scope.root_path }}/api/projecoes/manual/form?{{ contas_qs }}')"
+                    class="w-full py-2.5 rounded-lg bg-primary-600 hover:bg-primary-700 text-white text-sm font-medium">+ Nova projeção</button>
+            </div>
+        </aside>
+    </div>
+
+    <!-- Modal do formulário de projeção manual -->
+    <div id="modal-projecao" class="hidden fixed inset-0 z-[70] overflow-y-auto">
+        <div class="absolute inset-0 bg-black/50" onclick="fecharModalProjecao()"></div>
+        <div role="dialog" aria-modal="true" aria-labelledby="modal-projecao-titulo"
+            class="relative mx-auto sm:mt-12 w-full sm:max-w-lg bg-white dark:bg-gray-800 sm:rounded-xl shadow-xl">
+            <div id="modal-projecao-body"></div>
+        </div>
+    </div>
+
+    <!-- Menu "⋯" das projeções na lista -->
+    <div id="menu-projecao" role="menu" class="hidden fixed z-[65] w-64 rounded-lg bg-white dark:bg-gray-800 shadow-xl ring-1 ring-black/10 dark:ring-white/10 py-1"></div>
 
     {% endif %}
 </div>
@@ -375,7 +431,8 @@ function initProjecaoChart() {
         window.__willuProjecaoChart = null;
     }
 
-    const dados = {{ projecao | tojson }};
+    const fonte = document.getElementById('projecao-dados');
+    const dados = fonte ? JSON.parse(fonte.textContent) : [];
     const hoje = '{{ hoje.isoformat() }}';
 
     // Separar dados passados e futuros
@@ -390,6 +447,10 @@ function initProjecaoChart() {
     if (idxHoje >= 0 && idxHoje < dados.length) {
         dadosFuturo[idxHoje] = dados[idxHoje].saldo;
     }
+
+    // Sugestões pendentes da IA: linha tracejada separada, fora do saldo oficial
+    const temSugestoes = dados.some(d => d.saldo_com_sugestoes !== d.saldo);
+    const dadosSugestoes = dados.map(d => (d.tipo === 'projetado' || d.data === hoje) ? d.saldo_com_sugestoes : null);
 
     const ctx = canvas.getContext('2d');
     const isMobile = window.innerWidth < 640;
@@ -422,7 +483,19 @@ function initProjecaoChart() {
                     pointRadius: 0,
                     pointHoverRadius: 5,
                     spanGaps: false,
-                }
+                },
+                ...(temSugestoes ? [{
+                    label: '✨ Saldo com sugestões da IA',
+                    data: dadosSugestoes,
+                    borderColor: '#f59e0b',
+                    borderWidth: 2,
+                    borderDash: [3, 3],
+                    fill: false,
+                    tension: 0.3,
+                    pointRadius: 0,
+                    pointHoverRadius: 4,
+                    spanGaps: false,
+                }] : [])
             ]
         },
         options: {
@@ -444,7 +517,8 @@ function initProjecaoChart() {
                                 let lines = ['───────────────'];
                                 d.detalhes.forEach(det => {
                                     const sinal = det.valor >= 0 ? '+' : '';
-                                    lines.push(`${det.descricao}: ${sinal}R$ ${det.valor.toLocaleString('pt-BR', {minimumFractionDigits: 2})}`);
+                                    const marca = det.sugestao ? '✨ ' : '';
+                                    lines.push(`${marca}${det.descricao}: ${sinal}R$ ${det.valor.toLocaleString('pt-BR', {minimumFractionDigits: 2})}`);
                                 });
                                 return lines;
                             }
@@ -479,14 +553,283 @@ function initProjecaoChart() {
 // Inicializar no carregamento normal da página
 document.addEventListener('DOMContentLoaded', initProjecaoChart);
 
-// Reinicializar quando HTMX faz boost navigation (troca de página via hx-boost)
+// Reinicializar quando HTMX faz boost navigation (troca de página via hx-boost); partials não recriam o gráfico
 document.addEventListener('htmx:afterSettle', function(event) {
-    // Só reinicializar se o canvas do gráfico estiver presente no conteúdo carregado
-    if (document.getElementById('grafico-projecao')) {
+    if (event.target === document.body && document.getElementById('grafico-projecao')) {
         // Pequeno delay para garantir que o canvas está renderizado no DOM
         setTimeout(initProjecaoChart, 50);
     }
 });
+</script>
+<script>
+// ── Gerenciar projeções: painel, menu "⋯", formulário e atualização sem recarregar a página ──
+window.willuProjecoesApi = '{{ request.scope.root_path }}/api/projecoes';
+window.willuSpinner = '<div class="flex items-center justify-center py-8"><svg class="animate-spin h-8 w-8 text-primary-500" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" fill="none"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg></div>';
+
+function painelProjecoesAberto() {
+    const painel = document.getElementById('painel-projecoes');
+    return painel && !painel.classList.contains('hidden');
+}
+
+function abrirPainelProjecoes() {
+    const painel = document.getElementById('painel-projecoes');
+    if (!painel) return;
+    painel.classList.remove('hidden');
+    painel.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+    painel.querySelector('[aria-label="Fechar painel"]').focus();
+    recarregarPainelProjecoes();
+}
+
+function fecharPainelProjecoes() {
+    const painel = document.getElementById('painel-projecoes');
+    if (!painel) return;
+    painel.classList.add('hidden');
+    painel.setAttribute('aria-hidden', 'true');
+    document.body.style.overflow = '';
+    document.getElementById('btn-painel-projecoes')?.focus();
+}
+
+function recarregarPainelProjecoes() {
+    const corpo = document.getElementById('painel-projecoes-body');
+    if (!corpo) return Promise.resolve();
+    const topo = corpo.scrollTop;
+    const abertos = [...corpo.querySelectorAll('details[id][open]')].map(d => d.id);
+    const busca = document.getElementById('painel-busca')?.value || '';
+    const ocultas = document.getElementById('painel-mostrar-ocultas')?.checked ?? true;
+    return htmx.ajax('GET', corpo.dataset.url, { target: corpo, swap: 'innerHTML' }).then(() => {
+        abertos.forEach(id => document.getElementById(id)?.setAttribute('open', ''));
+        const campoBusca = document.getElementById('painel-busca');
+        if (campoBusca) campoBusca.value = busca;
+        const campoOcultas = document.getElementById('painel-mostrar-ocultas');
+        if (campoOcultas) campoOcultas.checked = ocultas;
+        filtrarPainelProjecoes();
+        corpo.scrollTop = topo;
+    });
+}
+
+function filtrarPainelProjecoes() {
+    const corpo = document.getElementById('painel-projecoes-body');
+    if (!corpo) return;
+    const termo = (document.getElementById('painel-busca')?.value || '').trim().toLowerCase();
+    const mostrarOcultas = document.getElementById('painel-mostrar-ocultas')?.checked ?? true;
+    corpo.querySelectorAll('[data-busca]').forEach(item => {
+        const visivel = (!termo || item.dataset.busca.includes(termo)) && (mostrarOcultas || !item.hasAttribute('data-oculta'));
+        item.classList.toggle('hidden', !visivel);
+    });
+    corpo.querySelectorAll('[data-grupo-painel]').forEach(secao => {
+        const itens = secao.querySelectorAll('[data-busca]');
+        secao.classList.toggle('hidden', itens.length > 0 && !secao.querySelector('[data-busca]:not(.hidden)'));
+    });
+}
+
+function abrirFormProjecao(url) {
+    fecharMenuProjecao();
+    const modal = document.getElementById('modal-projecao');
+    const corpo = document.getElementById('modal-projecao-body');
+    window.__willuFocoAntesModal = document.activeElement;
+    corpo.innerHTML = window.willuSpinner;
+    modal.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+    htmx.ajax('GET', url, { target: corpo, swap: 'innerHTML' });
+}
+
+function fecharModalProjecao() {
+    const modal = document.getElementById('modal-projecao');
+    if (!modal || modal.classList.contains('hidden')) return;
+    modal.classList.add('hidden');
+    document.getElementById('modal-projecao-body').innerHTML = '';
+    if (!painelProjecoesAberto()) document.body.style.overflow = '';
+    window.__willuFocoAntesModal?.focus?.();
+}
+
+function focarFormProjecao(comErro) {
+    const form = document.getElementById('form-projecao');
+    if (!form) return;
+    const alvo = (comErro && form.querySelector('[aria-invalid="true"]'))
+        || (form.descricao.value ? form.valor : form.descricao);
+    setTimeout(() => alvo.focus(), 30);
+}
+
+function _somarMeses(data, n) {
+    const alvo = new Date(data.getFullYear(), data.getMonth() + n, 1);
+    const ultimo = new Date(alvo.getFullYear(), alvo.getMonth() + 1, 0).getDate();
+    return new Date(alvo.getFullYear(), alvo.getMonth(), Math.min(data.getDate(), ultimo));
+}
+
+function previewProjecao() {
+    const form = document.getElementById('form-projecao');
+    if (!form) return;
+    const frequencia = form.frequencia.value;
+    document.getElementById('f-termina').classList.toggle('hidden', frequencia === 'Única');
+    const rotuloData = form.querySelector('label[for="f-data"]');
+    if (rotuloData) rotuloData.textContent = frequencia === 'Única' ? 'Data' : 'Primeira data';
+    const saida = document.getElementById('f-preview');
+    const texto = (form.valor.value || '').replace(/[R$\s]/g, '');
+    const valor = parseFloat(texto.includes(',') ? texto.replace(/\./g, '').replace(',', '.') : texto);
+    const partes = (form.data_inicio.value || '').split('-').map(Number);
+    if (!valor || partes.length !== 3) {
+        saida.textContent = 'Preencha valor e data para ver as próximas ocorrências.';
+        return;
+    }
+    const inicio = new Date(partes[0], partes[1] - 1, partes[2]);
+    const termina = form.termina.value;
+    const vezes = parseInt(form.repeticoes.value, 10);
+    const ate = form.data_fim.value ? new Date(form.data_fim.value + 'T00:00:00') : null;
+    const passo = frequencia === 'Anual' ? 12 : 1;
+    const datas = [];
+    let total = frequencia === 'Única' ? 1 : (termina === 'n' && vezes > 0 ? vezes : Infinity);
+    for (let i = 0; i < Math.min(total, 6); i++) {
+        const d = frequencia === 'Única' ? inicio : _somarMeses(inicio, i * passo);
+        if (termina === 'ate' && ate && frequencia !== 'Única' && d > ate) { total = i; break; }
+        datas.push(d);
+    }
+    const sinal = form.tipo.value === 'entrada' ? '+' : '−';
+    const fmt = d => d.toLocaleDateString('pt-BR');
+    const mais = datas.length > 5 ? '…' : '';
+    saida.textContent = datas.length
+        ? `${datas.length === 1 && frequencia === 'Única' ? 'Em' : 'Próximas'}: ${datas.slice(0, 5).map(fmt).join(', ')}${mais} (${sinal}R$ ${Math.abs(valor).toLocaleString('pt-BR', {minimumFractionDigits: 2})} cada)`
+        : 'Nenhuma ocorrência com essas datas.';
+}
+
+function toggleReprovar(id, abrir) {
+    const form = document.getElementById('reprovar-' + id);
+    if (!form) return;
+    const mostrar = abrir ?? form.classList.contains('hidden');
+    form.classList.toggle('hidden', !mostrar);
+    if (mostrar) {
+        form.querySelector('input[name="motivo_codigo"]')?.focus();
+    } else {
+        form.reset();
+        document.querySelector(`[aria-controls="reprovar-${id}"]`)?.focus();
+    }
+}
+
+function fecharMenuProjecao() {
+    const menu = document.getElementById('menu-projecao');
+    if (!menu || menu.classList.contains('hidden')) return;
+    menu.classList.add('hidden');
+    window.__willuMenuOrigem?.setAttribute('aria-expanded', 'false');
+}
+
+function abrirMenuProjecao(event, botao) {
+    event.stopPropagation();
+    const menu = document.getElementById('menu-projecao');
+    if (!menu.classList.contains('hidden') && window.__willuMenuOrigem === botao) return fecharMenuProjecao();
+    const api = window.willuProjecoesApi;
+    const d = botao.dataset;
+    const itens = d.manualId ? [
+        ['✏️ Editar', 'Valor, datas e repetição', () => abrirFormProjecao(`${api}/manual/form?id=${d.manualId}`)],
+        ['🗑️ Excluir', 'Remove todas as ocorrências; dá para desfazer',
+            () => htmx.ajax('DELETE', `${api}/manual/${d.manualId}`, { swap: 'none' }), true],
+    ] : [
+        ['✏️ Ajustar valor', 'Cria uma projeção manual no lugar desta',
+            () => abrirFormProjecao(`${api}/manual/form?conta_id=${d.contaId}&chave=${encodeURIComponent(d.chave)}`)],
+        ['🚫 Não projetar mais', `Remove toda a série “${d.rotulo}”; dá para desfazer`,
+            () => htmx.ajax('POST', `${api}/ocultas`, { values: { conta_id: d.contaId, chave: d.chave, rotulo: d.rotulo }, swap: 'none' }), true],
+    ];
+    menu.replaceChildren();
+    itens.forEach(([titulo, sub, acao, perigo]) => {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.setAttribute('role', 'menuitem');
+        item.className = 'w-full text-left px-3 py-2.5 hover:bg-gray-100 dark:hover:bg-gray-700 focus:bg-gray-100 dark:focus:bg-gray-700 focus:outline-none';
+        const t = document.createElement('span');
+        t.className = 'block text-sm ' + (perigo ? 'text-red-600 dark:text-red-400' : 'text-gray-800 dark:text-gray-100');
+        t.textContent = titulo;
+        const s = document.createElement('span');
+        s.className = 'block text-[11px] text-gray-500 dark:text-gray-400';
+        s.textContent = sub;
+        item.append(t, s);
+        item.addEventListener('click', () => { fecharMenuProjecao(); acao(); });
+        menu.appendChild(item);
+    });
+    if (!d.manualId) {
+        const nota = document.createElement('div');
+        nota.className = 'border-t border-gray-100 dark:border-gray-700 px-3 py-2 text-[11px] text-gray-400';
+        nota.textContent = 'Automática · ' + ({ fixa: 'repete todo mês', recorrente: 'parcelas restantes', media: 'média mensal da categoria' }[d.tipoSerie] || '');
+        menu.appendChild(nota);
+    }
+    window.__willuMenuOrigem = botao;
+    botao.setAttribute('aria-expanded', 'true');
+    menu.classList.remove('hidden');
+    const r = botao.getBoundingClientRect();
+    const largura = menu.offsetWidth;
+    menu.style.left = Math.max(8, Math.min(r.right - largura, window.innerWidth - largura - 8)) + 'px';
+    let topo = r.bottom + 6;
+    if (topo + menu.offsetHeight > window.innerHeight - 8) topo = Math.max(8, r.top - menu.offsetHeight - 6);
+    menu.style.top = topo + 'px';
+    menu.querySelector('button').focus();
+}
+
+async function atualizarDashboardProjecao() {
+    if (!document.getElementById('projecao-dados')) return;
+    try {
+        const resposta = await fetch(window.location.href, { headers: { 'Accept': 'text/html' } });
+        const doc = new DOMParser().parseFromString(await resposta.text(), 'text/html');
+        document.querySelectorAll('[data-atualizavel][id]').forEach(el => {
+            const novo = doc.getElementById(el.id);
+            if (novo) el.replaceWith(novo);
+        });
+        initProjecaoChart();
+    } catch (erro) {
+        console.error('Falha ao atualizar o dashboard', erro);
+    }
+    const lista = document.getElementById('view-lista');
+    if (lista?.dataset.loaded) {
+        const topo = lista.querySelector('[data-scroll]')?.scrollTop || 0;
+        htmx.ajax('GET', lista.getAttribute('hx-get'), { target: lista, swap: 'innerHTML' }).then(() => {
+            const rolagem = lista.querySelector('[data-scroll]');
+            if (rolagem) rolagem.scrollTop = topo;
+        });
+    }
+    const calendario = document.getElementById('calendario-container');
+    if (calendario) {
+        htmx.ajax('GET', window.__willuCalendarioUrl || calendario.dataset.urlInicial, { target: calendario, swap: 'innerHTML' });
+    }
+    if (painelProjecoesAberto()) recarregarPainelProjecoes();
+}
+
+if (!window.__willuProjecoesIniciado) {
+    window.__willuProjecoesIniciado = true;
+    document.body.addEventListener('projecaoAtualizada', () => atualizarDashboardProjecao());
+    document.body.addEventListener('projecaoFormSalvo', () => fecharModalProjecao());
+    document.body.addEventListener('htmx:afterRequest', (e) => {
+        if (e.detail.target?.id === 'calendario-container' && e.detail.successful) {
+            window.__willuCalendarioUrl = e.detail.pathInfo.finalRequestPath || e.detail.pathInfo.requestPath;
+        }
+    });
+    document.addEventListener('click', (e) => {
+        const menu = document.getElementById('menu-projecao');
+        if (menu && !menu.contains(e.target)) fecharMenuProjecao();
+    });
+    window.addEventListener('scroll', () => fecharMenuProjecao(), true);
+    window.addEventListener('resize', () => fecharMenuProjecao());
+    document.addEventListener('keydown', (e) => {
+        const menu = document.getElementById('menu-projecao');
+        if (menu && !menu.classList.contains('hidden')) {
+            const itens = [...menu.querySelectorAll('button')];
+            const atual = itens.indexOf(document.activeElement);
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const passo = e.key === 'ArrowDown' ? 1 : -1;
+                itens[(atual + passo + itens.length) % itens.length].focus();
+                return;
+            }
+            if (e.key === 'Escape' || e.key === 'Tab') {
+                if (e.key === 'Escape') window.__willuMenuOrigem?.focus();
+                fecharMenuProjecao();
+                return;
+            }
+        }
+        if (e.key !== 'Escape') return;
+        const modal = document.getElementById('modal-projecao');
+        if (modal && !modal.classList.contains('hidden')) return fecharModalProjecao();
+        if (painelProjecoesAberto()) fecharPainelProjecoes();
+    });
+}
+window.__willuCalendarioUrl = null;
+{% if abrir_painel %}abrirPainelProjecoes();{% endif %}
 </script>
 {% endif %}
 {% endblock %}

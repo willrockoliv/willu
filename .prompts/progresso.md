@@ -1,7 +1,24 @@
 # 📋 Willu — Registro de Progresso
 
-> Última atualização: renderização rica (Markdown) no chat
+> Última atualização: gerenciar projeções (ocultar, manuais, ajustar valor) + sugestões da IA com memória
 > Propósito: Servir de contexto para LLMs nas próximas iterações de desenvolvimento.
+
+## Atualização: Gerenciar projeções + sugestões da IA com memória
+
+- **Correções na origem** (`services/projecao.py`, agora organizado em `series_sync` → `datas_serie_sync` → `_gerar_virtuais`):
+  - Transferências (`transferencia=True`) não geram projeção também na conta corrente (antes só no cartão).
+  - Fixas da mesma conta+categoria a até 5 dias são **mescladas** quando a antiga parou antes da nova começar, a nova já se repetiu (2+ meses) e a antiga não lançou no mês atual (só a mais recente projeta) — resolve o aluguel triplicado quando a descrição muda sem engolir uma Fixa ativa. Ocultar vale pela chave da série exibida.
+  - Fixa sem lançamento real no mês atual nem nos 2 anteriores fica **pausada** (`MESES_PARA_PAUSAR_FIXA`).
+  - Média variável usa o **nome da categoria** (`categoria_nome` em `_transacao_para_dict`).
+  - Cada virtual carrega `serie = {chave, tipo, rotulo}`; chaves: `fixa:<cat>:<desc normalizada>`, `recorrente:<cat>:<desc>`, `media:<cat>`.
+- **Novos models** (`models/projecao.py`, migração `a1c3e5f7b9d2`): `ProjecaoOculta` (conta+chave), `ProjecaoManual` (única/mensal/anual; repetições ou data final; `substitui_chave` do "Ajustar valor"; `sugestao_id`), `SugestaoProjecao` (é a **memória** da IA: status Pendente/Aprovada/Reprovada, motivo, comentário, `esquecida`). FKs de conta com `ON DELETE CASCADE`.
+- `calcular_projecao(..., incluir_sugestoes=False)` aplica ocultas e manuais em todas as telas; com `incluir_sugestoes` (dashboard e lista) as sugestões pendentes entram só em `saldo_com_sugestoes`/`mov_sugestoes` — saldo oficial, cards e dias negativos não mudam. Manual/sugestão em cartão entra na fatura (sugestão vira a diferença na fatura).
+- **Router `routers/projecoes.py`** (`/api/projecoes`): painel, ocultar/reativar, CRUD de manual (form novo/editar/ajustar valor), pedir sugestões (job em background + polling), aprovar, reprovar (motivo + comentário), desfazer, esquecer/lembrar decisão. Ações respondem com `HX-Trigger` `projecaoAtualizada` + `willuToast` (com "Desfazer") e fazem **commit antes de responder** (o navegador recarrega a projeção logo em seguida).
+- **Sugestões** (`services/sugestoes_projecao.py`): candidatos determinísticos (anuais, mensais em categoria não projetada/sem categoria, parcelas sem série; categorias Fixa/Recorrente/Variável ficam de fora por já serem projetadas). → filtro de memória ("Não se repete"/"Cancelei" bloqueiam de vez; demais motivos só voltam com valor ±20% ou após 180 dias) → curadoria do Ollama (`chat_stream(..., formato="json")`, até 5, título/justificativa; números sempre do backend). Sem Ollama: candidatos com texto padrão + aviso. Aprovar cria a manual com a descrição do histórico (não o título da IA) para casar com os lançamentos reais; parcelas atrasadas encurtam as repetições.
+- **Chat**: tools `sugerir_projecoes` (cria pendentes, sem LLM interno; o chat já reserva o modelo) e `consultar_decisoes_projecao`; prompt orienta incluir o link `[Revisar sugestões](../?painel=projecoes)` (dashboard abre o painel com `?painel=projecoes`).
+- **UI**: lista de projeção reescrita em blocos por dia com selos (automática/manual/✨ Sugestão da IA/💳 fatura), menu "⋯" (Ajustar valor / Não projetar mais; Editar / Excluir), ✓/✕ inline nas sugestões; painel "Gerenciar projeções" (gaveta/folha inferior) com sugestões, ajustes automáticos aplicados, busca, chaves liga/desliga, manuais e Memória da IA; modal de projeção com Entrada/Saída, repetição e prévia das datas; gráfico com linha "✨ Saldo com sugestões"; toast global com "Desfazer" em `base.html`. Atualização sem reload: cards/gráfico/badge via fetch da página (`data-atualizavel`), lista, calendário (mantém o mês) e painel via HTMX.
+- Testes: 461 passando (+53: `test_projecao.py` +19, `test_api.py` +5, novo `test_sugestoes_projecao.py` com 29). Migração validada em PostgreSQL 16 (upgrade/downgrade/upgrade; schema igual aos models).
+- Débitos: sugestão semestral não é detectada (sem frequência semestral); sugestões de cartão no mesmo ciclo aparecem agregadas na lista (aprovar/reprovar pelo painel); jobs de sugestão em memória (perdidos no restart, como os do chat).
 
 ## Atualização: Renderização rica das respostas do chat
 

@@ -52,7 +52,11 @@ SISTEMA = (
     "- Formate a resposta em Markdown; use tabelas para comparar valores. Se o usuário pedir um gráfico, "
     "responda com um bloco ```chart contendo JSON do Chart.js, ex.: "
     '{{"type":"bar","data":{{"labels":["Jan","Fev"],"datasets":[{{"label":"Gastos","data":[100,200]}}]}}}}. '
-    "Para diagramas use um bloco ```mermaid.\n\n"
+    "Para diagramas use um bloco ```mermaid.\n"
+    "- Se o usuário pedir sugestões para a projeção (ou perguntar o que falta nela), use sugerir_projecoes e "
+    "liste as novas sugestões com valor, frequência e justificativa; diga que elas só entram no saldo depois de "
+    "aprovadas e inclua o link [Revisar sugestões](../?painel=projecoes). Para explicar por que algo não foi "
+    "sugerido, use consultar_decisoes_projecao.\n\n"
     "Contas: {contas}\n"
     "Categorias: {categorias}"
 )
