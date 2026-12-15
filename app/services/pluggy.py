@@ -134,20 +134,45 @@ async def _nome_conector(get_json, item_id: str) -> str | None:
     return nome.strip()[:100] if isinstance(nome, str) and nome.strip() else None
 
 
-async def _grupo_do_item(db: AsyncSession, item_id: str, nome: str, contas_existentes: list[Conta]) -> GrupoConta:
-    """Grupo (conta pai) do item Pluggy: existente, adotado de uma subconta já importada ou novo."""
+async def _grupo_do_item(
+    db: AsyncSession, item_id: str, nome: str, contas_existentes: list[Conta], account_ids: set[str]
+) -> GrupoConta:
+    """
+    Grupo (conta pai) do item Pluggy: o que já tem as subcontas do item, o registrado para o item ou um novo.
+    Um grupo vazio do item (criado numa reconexão) dá lugar ao grupo onde as subcontas já estão.
+    """
     grupo = (await db.execute(select(GrupoConta).where(GrupoConta.pluggy_item_id == item_id))).scalar_one_or_none()
+    adotivo = await _grupo_das_subcontas(db, contas_existentes, account_ids)
+    if adotivo is not None and grupo is not None and adotivo.id != grupo.id:
+        if (await db.execute(select(Conta.id).where(Conta.grupo_id == grupo.id).limit(1))).first():
+            return grupo
+        await db.delete(grupo)
+        await db.flush()
+        grupo = None
     if grupo is not None:
         return grupo
-    for conta in contas_existentes:
-        candidato = await db.get(GrupoConta, conta.grupo_id) if conta.grupo_id else None
-        if candidato is not None and candidato.pluggy_item_id is None:
-            candidato.pluggy_item_id = item_id
-            return candidato
+    if adotivo is not None:
+        adotivo.pluggy_item_id = item_id
+        await db.flush()
+        return adotivo
     grupo = GrupoConta(nome=nome, pluggy_item_id=item_id)
     db.add(grupo)
     await db.flush()
     return grupo
+
+
+async def _grupo_das_subcontas(
+    db: AsyncSession, contas_existentes: list[Conta], account_ids: set[str]
+) -> GrupoConta | None:
+    """Grupo único das subcontas já importadas do item, se todas as subcontas Pluggy dele forem deste item."""
+    grupo_ids = {c.grupo_id for c in contas_existentes if c.grupo_id}
+    if len(grupo_ids) != 1:
+        return None
+    grupo_id = grupo_ids.pop()
+    vinculadas = set((await db.execute(
+        select(Conta.pluggy_account_id).where(Conta.grupo_id == grupo_id, Conta.pluggy_account_id.is_not(None))
+    )).scalars().all())
+    return await db.get(GrupoConta, grupo_id) if vinculadas <= account_ids else None
 
 
 async def vincular_item(db: AsyncSession, conta: Conta, item_id: str) -> None:
@@ -239,7 +264,7 @@ async def importar_contas(item_id: str, db: AsyncSession) -> dict[str, int]:
         )).scalars().all()
     }
     primeira = next(iter(contas.values()))
-    grupo = await _grupo_do_item(db, item_id, nome_grupo or primeira[0], list(existentes.values()))
+    grupo = await _grupo_do_item(db, item_id, nome_grupo or primeira[0], list(existentes.values()), set(contas))
     novas: list[Conta] = []
     vinculadas = 0
     revinculadas = 0

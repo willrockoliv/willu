@@ -30,7 +30,8 @@
 - Causa da falha de sync em 15/12: as credenciais do homeserver foram trocadas e os itens/contas antigos não existem para o novo app Pluggy (`404 Account not found`). O erro 404 agora orienta a reconectar o banco em Contas.
 - `importar_contas`: ao conectar um item novo cujo banco (nome do conector) tem um grupo com item que a Pluggy responde 404, o grupo e as subcontas são reaproveitados (`revinculadas`): troca `pluggy_item_id`/`pluggy_account_id` mantendo histórico e data de importação. Cartão casa pelo final; ambiguidade → cria conta nova.
 - `sincronizar_conta`: lançamentos gravados na janela cujo id não veio mais e que batem em (data, valor, descrição do banco) com um lançamento de id novo são adotados (`adotadas`) em vez de duplicados.
-- Testes: 406 passando.
+- `_grupo_do_item`: se as subcontas já importadas do item estão todas em um único grupo (e as subcontas Pluggy desse grupo são do item), o item é gravado nesse grupo; um grupo vazio registrado para o item (ex.: "MeuPluggy", criado ao reconectar pelo conector MeuPluggy) é apagado. Corrige os grupos vazios na próxima sincronização.
+- Testes: 407 passando.
 
 ## Atualização: Logs da aplicação no Docker
 

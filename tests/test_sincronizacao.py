@@ -1061,6 +1061,26 @@ class TestReconexaoBanco:
             ]
             assert (await db.get(Conta, corrente_id)).saldo_inicial == Decimal("5040.00")
 
+    async def test_conexao_com_nome_diferente_nao_deixa_grupo_vazio(self, client, monkeypatch, pluggy_on):
+        """Ex.: reconectado pelo MeuPluggy: o grupo vazio do item novo some e o item passa ao grupo das subcontas."""
+        from app.models.conta import GrupoConta
+
+        (grupo_id, corrente_id, cartao_id), responder = await self._cenario()
+        async with async_session_test() as db:
+            (await db.get(Conta, corrente_id)).pluggy_account_id = CONTA_NOVA
+            (await db.get(Conta, cartao_id)).pluggy_account_id = CARTAO_NOVO
+            db.add(GrupoConta(nome="MeuPluggy", pluggy_item_id=ITEM_NOVO))
+            await db.commit()
+        self._mock(monkeypatch, responder)
+
+        async with async_session_test() as db:
+            resumo = await pluggy.importar_contas(ITEM_NOVO, db)
+            await db.commit()
+        assert (resumo["importadas"], resumo["existentes"]) == (0, 2)
+        async with async_session_test() as db:
+            grupos = (await db.execute(select(GrupoConta))).scalars().all()
+            assert [(g.id, g.nome, g.pluggy_item_id) for g in grupos] == [(grupo_id, "Banco", ITEM_NOVO)]
+
     async def test_item_antigo_ainda_existe_cria_contas_novas(self, client, monkeypatch, pluggy_on):
         (grupo_id, corrente_id, _), responder = await self._cenario(item_antigo_existe=True)
         self._mock(monkeypatch, responder)
