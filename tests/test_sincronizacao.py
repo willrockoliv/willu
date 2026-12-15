@@ -53,6 +53,24 @@ def ollama_on(monkeypatch):
     monkeypatch.setattr(get_settings(), "OLLAMA_ENABLED", True)
 
 
+class TestErroPluggy:
+    def _status(self, status, **kwargs):
+        request = httpx.Request("POST", "https://api.pluggy.ai/auth?x=1")
+        return httpx.HTTPStatusError("erro", request=request, response=httpx.Response(status, request=request, **kwargs))
+
+    def test_status_com_mensagem_da_pluggy(self):
+        exc = self._status(401, json={"message": "Invalid credentials", "code": 401})
+        assert str(pluggy._erro_pluggy(exc)) == "Pluggy respondeu HTTP 401 em /auth: Invalid credentials"
+
+    def test_status_sem_json(self):
+        assert str(pluggy._erro_pluggy(self._status(502, text="<html>"))) == "Pluggy respondeu HTTP 502 em /auth"
+
+    def test_falha_de_rede_e_resposta_invalida(self):
+        rede = pluggy._erro_pluggy(httpx.ConnectError("Name or service not known"))
+        assert str(rede) == "Falha de comunicação com a Pluggy (ConnectError: Name or service not known)"
+        assert str(pluggy._erro_pluggy(KeyError("apiKey"))) == "Resposta inesperada da Pluggy (KeyError: 'apiKey')"
+
+
 def _txn(tid, account, amount, dia, status="POSTED", categoria=None, descricao=None):
     dados = {
         "id": tid, "accountId": account, "description": descricao or tid, "amount": amount,
@@ -412,7 +430,7 @@ class TestSincronizacaoPluggy:
         resumo = await agendador.executar_sync(async_session_test)
 
         assert (resumo["novas"], resumo["erros"]) == (1, 1)
-        assert resumo["contas"][1] == {"conta_id": sem_import_id, "erro": "Falha na comunicação com a Pluggy"}
+        assert resumo["contas"][1] == {"conta_id": sem_import_id, "erro": f"Pluggy respondeu HTTP 500 em /accounts/{CONTA_B}"}
         async with async_session_test() as db:
             config = await db.get(ConfigSync, 1)
             assert config.ultimo_status == "parcial"

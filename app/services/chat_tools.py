@@ -77,7 +77,9 @@ TOOLS = [
     ),
     _tool(
         "resumo_por_categoria",
-        "Totais de despesas e receitas por categoria em um período, com percentual (sem transferências).",
+        "Totais e média mensal de despesas e receitas por categoria e por natureza "
+        "(Fixa, Recorrente, Variável, Esporádica) em um período, com percentual (sem transferências). "
+        "Use para análises de gastos e custos fixos/variáveis.",
         {**_PERIODO, "conta": _CONTA, "status": _STATUS},
         ["data_inicio", "data_fim"],
     ),
@@ -236,21 +238,41 @@ def consultar_transacoes_sync(
     return resultado
 
 
+def _meses_no_periodo(inicio: date, fim: date) -> int:
+    return (fim.year - inicio.year) * 12 + fim.month - inicio.month + 1
+
+
+def _agrupar(transacoes: list[dict], chave, total: float, meses: int) -> list[dict]:
+    grupos: dict[str, dict] = {}
+    for t in transacoes:
+        nome = chave(t)
+        g = grupos.setdefault(nome, {"total": 0.0, "quantidade": 0, "natureza": t.get("natureza")})
+        g["total"] += abs(t["valor"])
+        g["quantidade"] += 1
+    return [
+        {"nome": nome, "natureza": g["natureza"], "total": round(g["total"], 2),
+         "media_mensal": round(g["total"] / meses, 2), "percentual": round(g["total"] / total * 100, 1),
+         "quantidade": g["quantidade"]}
+        for nome, g in sorted(grupos.items(), key=lambda x: -x[1]["total"])
+    ]
+
+
 def resumo_por_categoria_sync(transacoes: list[dict], inicio: date, fim: date, filtros: dict) -> dict:
+    """Totais por categoria e por natureza (Fixa, Recorrente, Variável, Esporádica), com média mensal."""
     encontradas = filtrar_sync(transacoes, inicio, fim, {**filtros, "transferencias": False})
-    grupos: dict[str, dict[str, list]] = {"despesas": defaultdict(lambda: [0.0, 0]), "receitas": defaultdict(lambda: [0.0, 0])}
-    for t in encontradas:
-        if not t["valor"]:
-            continue
-        g = grupos["receitas" if t["valor"] > 0 else "despesas"][t["categoria"] or SEM_CATEGORIA]
-        g[0] += abs(t["valor"])
-        g[1] += 1
-    resultado: dict = {"periodo": _periodo_dict(inicio, fim), **_totais(encontradas)}
-    for tipo, por_categoria in grupos.items():
-        total = sum(v for v, _ in por_categoria.values())
+    meses = _meses_no_periodo(inicio, fim)
+    resultado: dict = {"periodo": _periodo_dict(inicio, fim), "meses_no_periodo": meses, **_totais(encontradas)}
+    for tipo, sinal in (("despesas", -1), ("receitas", 1)):
+        do_tipo = [t for t in encontradas if t["valor"] * sinal > 0]
+        total = sum(abs(t["valor"]) for t in do_tipo)
         resultado[f"{tipo}_por_categoria"] = [
-            {"categoria": nome, "total": round(v, 2), "percentual": round(v / total * 100, 1), "quantidade": n}
-            for nome, (v, n) in sorted(por_categoria.items(), key=lambda x: -x[1][0])
+            {"categoria": g.pop("nome"), **g}
+            for g in _agrupar(do_tipo, lambda t: t["categoria"] or SEM_CATEGORIA, total, meses)
+        ]
+        resultado[f"{tipo}_por_natureza"] = [
+            {"natureza": g["nome"], "total": g["total"], "media_mensal": g["media_mensal"],
+             "percentual": g["percentual"], "quantidade": g["quantidade"]}
+            for g in _agrupar(do_tipo, lambda t: t.get("natureza") or SEM_CATEGORIA, total, meses)
         ]
     return resultado
 
@@ -333,6 +355,7 @@ async def _transacoes(db: AsyncSession, inicio: date, fim: date) -> list[dict]:
             "descricao_banco": t.descricao_banco,
             "conta": t.conta.nome_completo,
             "categoria": t.categoria.nome if t.categoria else None,
+            "natureza": t.categoria.natureza.value if t.categoria else None,
             "valor": t.valor_efetivo,
             "status": t.status.value,
             "transferencia": t.transferencia,
@@ -395,6 +418,36 @@ _EXECUTORES = {
     "listar_contas": _listar_contas,
     "listar_categorias": _listar_categorias,
 }
+_CHAMADA_XML = re.compile(rf"<({'|'.join(_EXECUTORES)})\b([^<>]*?)/?>(?:(.*?)</\1>)?", re.S)
+
+
+def chamadas_no_texto_sync(texto: str) -> list[dict]:
+    """
+    Chamadas de tool escritas como texto (XML ou JSON) por modelos pequenos que não usam o formato
+    nativo do Ollama. Devolve no mesmo formato de `message.tool_calls`; nomes desconhecidos são ignorados.
+    """
+    chamadas = []
+    for m in _CHAMADA_XML.finditer(texto):
+        args = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', m.group(2)))
+        args.update(re.findall(r"<(\w+)>([^<]*)</\1>", m.group(3) or ""))
+        chamadas.append({"function": {"name": m.group(1), "arguments": args}})
+    if chamadas:
+        return chamadas
+    decoder = json.JSONDecoder()
+    i = texto.find("{")
+    while i != -1:
+        try:
+            obj, fim = decoder.raw_decode(texto, i)
+        except ValueError:
+            i = texto.find("{", i + 1)
+            continue
+        if isinstance(obj, dict):
+            nome = obj.get("name") or obj.get("function")
+            args = obj.get("arguments", obj.get("parameters", {}))
+            if isinstance(nome, str) and nome in _EXECUTORES and isinstance(args, (dict, str)):
+                chamadas.append({"function": {"name": nome, "arguments": args}})
+        i = texto.find("{", fim)
+    return chamadas
 
 
 async def executar(db: AsyncSession, nome: str, args, hoje: date) -> str:

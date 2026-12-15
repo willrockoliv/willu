@@ -24,6 +24,20 @@ class PluggyError(Exception):
     pass
 
 
+def _erro_pluggy(exc: Exception) -> PluggyError:
+    """PluggyError com a causa legível (status, rota e mensagem da Pluggy) para logs e painel."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        try:
+            detalhe = exc.response.json().get("message")
+        except (ValueError, AttributeError):
+            detalhe = None
+        mensagem = f"Pluggy respondeu HTTP {exc.response.status_code} em {exc.request.url.path}"
+        return PluggyError(f"{mensagem}: {str(detalhe)[:200]}" if detalhe else mensagem)
+    if isinstance(exc, httpx.HTTPError):
+        return PluggyError(f"Falha de comunicação com a Pluggy ({exc.__class__.__name__}: {str(exc)[:200]})")
+    return PluggyError(f"Resposta inesperada da Pluggy ({exc.__class__.__name__}: {str(exc)[:200]})")
+
+
 class PluggyImportConflict(Exception):
     pass
 
@@ -53,7 +67,7 @@ async def criar_connect_token(client_user_id: str | None) -> str:
                 raise ValueError("Invalid connect token")
             return access_token
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-        raise PluggyError from exc
+        raise _erro_pluggy(exc) from exc
 
 
 def _data_iso(valor) -> date | None:
@@ -198,7 +212,7 @@ async def importar_contas(item_id: str, db: AsyncSession) -> dict[str, int]:
             if contas:
                 nome_grupo = await _nome_conector(get_json, item_id)
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, InvalidOperation) as exc:
-        raise PluggyError from exc
+        raise _erro_pluggy(exc) from exc
 
     if not contas:
         return {"importadas": 0, "existentes": 0, "ignoradas": ignoradas}
@@ -472,7 +486,7 @@ async def importar_transacoes_demo(conta_id: int, db: AsyncSession) -> dict:
                     or item_after["status"] != "UPDATED" or item_after["executionStatus"] != "SUCCESS"):
                 raise PluggyImportConflict("Dados alterados durante a importacao; tente novamente")
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, InvalidOperation) as exc:
-        raise PluggyError from exc
+        raise _erro_pluggy(exc) from exc
 
     if not transacoes:
         return {"importadas": 0, "pendentes": pendentes, "futuras": futuras}
@@ -484,7 +498,7 @@ async def importar_transacoes_demo(conta_id: int, db: AsyncSession) -> dict:
     try:
         _valor_monetario(saldo_inicial)
     except (ValueError, InvalidOperation) as exc:
-        raise PluggyError from exc
+        raise _erro_pluggy(exc) from exc
     historico_inicio = min(lanc.data for lanc in transacoes.values())
     result = await db.execute(
         update(Conta).where(
@@ -608,7 +622,7 @@ async def sincronizar_conta(
                     or _valor_monetario(account_after["balance"]) != saldo):
                 raise PluggyImportConflict("Dados alterados durante a sincronizacao; tente novamente")
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, InvalidOperation) as exc:
-        raise PluggyError from exc
+        raise _erro_pluggy(exc) from exc
 
     item_id = account.get("itemId")
     if isinstance(item_id, str):
@@ -691,7 +705,7 @@ async def sincronizar_conta(
         try:
             saldo_inicial = _valor_monetario(saldo - Decimal(str(soma)).quantize(Decimal("0.01")))
         except (ValueError, InvalidOperation) as exc:
-            raise PluggyError from exc
+            raise _erro_pluggy(exc) from exc
         conta.saldo_inicial = saldo_inicial
     conta.pluggy_ultima_sync = agora
     await db.flush()

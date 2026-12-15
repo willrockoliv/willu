@@ -100,7 +100,8 @@ async def chat_stream(
 ) -> AsyncIterator[tuple[str, str | list]]:
     """
     Chamada streaming (sem semáforo: envolva com `reservar_chat`). Gera eventos
-    ("texto", str), ("pensando", str) e ("tool_calls", list). Levanta OllamaIndisponivel em falhas.
+    ("texto", str), ("pensando", str), ("tool_calls", list) e ("cortado", "") quando o limite
+    de tokens (num_predict) interrompe a resposta. Levanta OllamaIndisponivel em falhas.
     """
     s = get_settings()
     if not s.OLLAMA_ENABLED:
@@ -136,6 +137,8 @@ async def chat_stream(
                     if mensagem.get("tool_calls"):
                         yield "tool_calls", mensagem["tool_calls"]
                     if dado.get("done"):
+                        if dado.get("done_reason") == "length":
+                            yield "cortado", ""
                         break
     except (httpx.HTTPError, ValueError) as exc:
         raise OllamaIndisponivel(str(exc)) from exc

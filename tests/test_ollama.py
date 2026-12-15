@@ -235,6 +235,9 @@ class TestChatContexto:
     def test_sistema_com_data_contas_e_categorias(self):
         sistema = montar_sistema_sync(date(2026, 12, 14), ["Nubank › Conta corrente"], ["Mercado", "Salário"])
         assert "Hoje é 2026-12-14 (segunda-feira)" in sistema
+        assert "mês passado 2026-11-01 a 2026-11-30" in sistema
+        assert "últimos 3 meses completos 2026-09-01 a 2026-11-30" in sistema
+        assert "este ano 2026-01-01 a 2026-12-14" in sistema
         assert "Contas: Nubank › Conta corrente" in sistema
         assert "Categorias: Mercado, Salário" in sistema
 
@@ -248,6 +251,18 @@ class TestChatContexto:
         assert len(msgs) == MAX_HISTORICO + 2
         assert all(m["content"] != "injetado" for m in msgs)
         assert msgs[-1] == {"role": "user", "content": "pergunta"}
+
+    def test_historico_sem_avisos_do_app(self):
+        hist = [
+            {"role": "assistant", "content": "Lista: 1, 2\n\n⚠️ Resposta cortada pelo limite"},
+            {"role": "assistant", "content": "⚠️ Assistente indisponível: timeout"},
+            {"role": "user", "content": "⚠️ do usuário fica"},
+        ]
+        msgs = montar_mensagens_sync("ctx", hist, "pergunta")
+        assert msgs[1:3] == [
+            {"role": "assistant", "content": "Lista: 1, 2"},
+            {"role": "user", "content": "⚠️ do usuário fica"},
+        ]
 
 
 class TestChatRotas:

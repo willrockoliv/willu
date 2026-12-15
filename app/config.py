@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     OLLAMA_CHAT_MODEL: str = ""  # vazio = usa OLLAMA_MODEL
     OLLAMA_TIMEOUT: float = 30.0
     OLLAMA_KEEP_ALIVE: str = "10m"
-    OLLAMA_CHAT_NUM_PREDICT: int = 400
+    OLLAMA_CHAT_NUM_PREDICT: int = 1024
     # Resultados das tools entram no contexto; 2048 não comporta uma listagem de transações
     OLLAMA_CHAT_NUM_CTX: int = 8192
     # Modelo de decisão (endpoint /v1/systemone) usado para categorizar transações

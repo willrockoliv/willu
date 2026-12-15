@@ -15,6 +15,16 @@
 - ⚠️ Modelos: `qwen2.5:1.5b-instruct` chama tools de forma instável (às vezes só anuncia a consulta, erra filtros). `deepseek-r1:8b` no Ollama 0.40.21 **não recebe as tools** (o template ignora `tools`) e inventa valores — não usar no chat. Preferir modelos com tools nativas (ex.: família qwen3) e aumentar `OLLAMA_CHAT_NUM_PREDICT` para modelos com thinking.
 - Testes: novo `tests/test_chat_tools.py`; suíte com 390 testes passando.
 
+## Atualização: Ajustes do chat com tools + diagnóstico de falhas Pluggy
+
+- Chat: respostas cortadas pelo `num_predict` agora terminam com aviso (Ollama `done_reason=length`); padrão de `OLLAMA_CHAT_NUM_PREDICT` subiu de 400 para 1024. Avisos `⚠️` do app são removidos do histórico enviado ao modelo (ele repetia a resposta cortada).
+- Chat: modelos pequenos às vezes escrevem a chamada de tool como texto (XML `<resumo_mensal .../>` ou JSON). Texto que começa com marcação é segurado até o fim do turno; se contiver uma tool conhecida, ela é executada (`chat_tools.chamadas_no_texto_sync`) em vez de aparecer na tela.
+- Chat: prompt traz períodos prontos (este mês, mês passado, últimos 3 meses completos, este ano), orienta a não perguntar o período e a preferir resumos em análises. `resumo_por_categoria` passou a agrupar também por natureza (Fixa/Recorrente/Variável/Esporádica) e a devolver média mensal.
+- Pluggy: `PluggyError` agora carrega a causa (`Pluggy respondeu HTTP 401 em /auth: <mensagem>`, falha de rede ou resposta inesperada) — antes os logs mostravam só `PluggyError()`. O detalhe também aparece nas respostas 502 das rotas Pluggy e no painel de sincronização.
+- Diagnóstico 15/12: no homeserver, `POST /api/connect-token` falhava em ~85 ms (falha já no `/auth`/`connect_token`), enquanto as credenciais do `.env` da máquina de desenvolvimento autenticam normalmente, mas não enxergam os itens do homeserver (`ITEM_NOT_FOUND`) — indício de credenciais diferentes/rotacionadas entre as máquinas.
+- ⚠️ `qwen2.5:1.5b-instruct` (padrão em uso no homeserver) segue escolhendo períodos/filtros errados mesmo com as tools funcionando; usar um modelo maior com tools nativas via `OLLAMA_CHAT_MODEL`.
+- Testes: 403 passando.
+
 ## Atualização: Logs da aplicação no Docker
 
 - Corrigida a ausência de logs `INFO` e `DEBUG` dos módulos `app`: o Uvicorn não configurava um handler para esses loggers e o nível efetivo era `WARNING`. A aplicação agora escreve no stderr em `INFO` ou, com `DEBUG=true`, em `DEBUG`.

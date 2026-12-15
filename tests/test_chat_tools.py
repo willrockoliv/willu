@@ -24,17 +24,18 @@ INICIO, FIM = date(2026, 11, 1), date(2026, 11, 30)
 
 
 def _t(dia, descricao, valor, conta="Itaú", categoria=None, status="Executada", transferencia=False,
-       descricao_banco=None, mes=11):
+       descricao_banco=None, mes=11, natureza=None):
     return {"data": date(2026, mes, dia), "descricao": descricao, "descricao_banco": descricao_banco,
-            "conta": conta, "categoria": categoria, "valor": valor, "status": status,
+            "conta": conta, "categoria": categoria, "natureza": natureza, "valor": valor, "status": status,
             "transferencia": transferencia}
 
 
 TRANSACOES = [
-    _t(2, "Salário", 5000, categoria="Salário"),
-    _t(3, "UBER *TRIP", -30, conta="Nubank › Cartão de crédito", categoria="Transporte"),
-    _t(5, "PAG*MERCADOXYZ", -200, categoria="Alimentação", descricao_banco="SUPERMERCADO BOM PRECO"),
-    _t(8, "99 POP", -20, conta="Nubank › Cartão de crédito", categoria="Transporte"),
+    _t(2, "Salário", 5000, categoria="Salário", natureza="Fixa"),
+    _t(3, "UBER *TRIP", -30, conta="Nubank › Cartão de crédito", categoria="Transporte", natureza="Variável"),
+    _t(5, "PAG*MERCADOXYZ", -200, categoria="Alimentação", descricao_banco="SUPERMERCADO BOM PRECO",
+       natureza="Variável"),
+    _t(8, "99 POP", -20, conta="Nubank › Cartão de crédito", categoria="Transporte", natureza="Variável"),
     _t(10, "Pagamento fatura", -500, conta="Nubank › Conta corrente", transferencia=True),
     _t(25, "Aluguel", -1500, status="Projetada"),
     _t(28, "PIX desconhecido", -10),
@@ -150,15 +151,20 @@ class TestConsultarTransacoes:
 
 
 class TestResumos:
-    def test_por_categoria(self):
-        r = resumo_por_categoria_sync(TRANSACOES, INICIO, FIM, _filtros(incluir_transferencias=True))
-        assert r["despesas"] == 1760
+    def test_por_categoria_e_natureza_com_media_mensal(self):
+        r = resumo_por_categoria_sync(TRANSACOES, date(2026, 10, 1), FIM, _filtros(incluir_transferencias=True))
+        assert r["meses_no_periodo"] == 2 and r["despesas"] == 2759
         assert r["despesas_por_categoria"][0] == {
-            "categoria": "Sem categoria", "total": 1510, "percentual": 85.8, "quantidade": 2,
+            "categoria": "Sem categoria", "natureza": None, "total": 2509, "media_mensal": 1254.5,
+            "percentual": 90.9, "quantidade": 3,
         }
-        assert {"categoria": "Transporte", "total": 50, "percentual": 2.8, "quantidade": 2} in r["despesas_por_categoria"]
-        assert r["receitas_por_categoria"] == [
-            {"categoria": "Salário", "total": 5000, "percentual": 100.0, "quantidade": 1}
+        assert {"categoria": "Transporte", "natureza": "Variável", "total": 50, "media_mensal": 25,
+                "percentual": 1.8, "quantidade": 2} in r["despesas_por_categoria"]
+        assert r["despesas_por_natureza"][1] == {
+            "natureza": "Variável", "total": 250, "media_mensal": 125, "percentual": 9.1, "quantidade": 3,
+        }
+        assert r["receitas_por_natureza"] == [
+            {"natureza": "Fixa", "total": 5000, "media_mensal": 2500, "percentual": 100.0, "quantidade": 1}
         ]
 
     def test_mensal_inclui_meses_vazios(self):
@@ -311,6 +317,49 @@ class TestResponder:
         respostas.append([{"error": "model does not support tools"}])
         with pytest.raises(ollama.OllamaIndisponivel, match="does not support tools"):
             await self._eventos(db_session)
+
+    async def test_tool_call_escrita_em_xml_e_executada_sem_aparecer(self, db_session, ollama_mock):
+        corpos, respostas = ollama_mock
+        await _seed(db_session)
+        xml = '<?xml version="1.0"?>\n<resumo_mensal data_inicio="2026-11-01" data_fim="2026-11-30"/>'
+        respostas += [
+            [{"message": {"content": xml[:10]}, "done": False}, {"message": {"content": xml[10:]}, "done": True}],
+            [{"message": {"content": "Em novembro você gastou R$ 50,00."}, "done": True}],
+        ]
+        eventos = await self._eventos(db_session)
+        assert "".join(v for t, v in eventos if t == "texto") == "Em novembro você gastou R$ 50,00."
+        tool = corpos[1]["messages"][-1]
+        assert tool["tool_name"] == "resumo_mensal" and json.loads(tool["content"])["total"]["despesas"] == 50
+
+    async def test_texto_com_marcacao_sem_tool_e_exibido(self, db_session, ollama_mock):
+        _, respostas = ollama_mock
+        respostas.append([{"message": {"content": "`R$ 10` foi o total."}, "done": True}])
+        eventos = await self._eventos(db_session)
+        assert "".join(v for t, v in eventos if t == "texto") == "`R$ 10` foi o total."
+
+    async def test_resposta_cortada_avisa(self, db_session, ollama_mock):
+        _, respostas = ollama_mock
+        respostas.append([{"message": {"content": "Lista: 1, 2"}, "done": True, "done_reason": "length"}])
+        texto = "".join(v for t, v in await self._eventos(db_session) if t == "texto")
+        assert texto == "Lista: 1, 2" + chat_financeiro.AVISO_CORTADA
+
+
+class TestChamadasNoTexto:
+    def test_xml_com_atributos_e_filhos(self):
+        texto = ('<consultar_transacoes data_inicio="2026-11-01" data_fim="2026-11-30">'
+                 "<descricao_regex>uber</descricao_regex></consultar_transacoes>")
+        assert chat_tools.chamadas_no_texto_sync(texto) == [{"function": {"name": "consultar_transacoes", "arguments": {
+            "data_inicio": "2026-11-01", "data_fim": "2026-11-30", "descricao_regex": "uber"}}}]
+
+    def test_json_em_bloco_de_codigo(self):
+        texto = '```json\n{"name": "listar_contas", "arguments": {}}\n```'
+        assert chat_tools.chamadas_no_texto_sync(texto) == [{"function": {"name": "listar_contas", "arguments": {}}}]
+
+    @pytest.mark.parametrize("texto", [
+        "Você gastou R$ 10.", '{"function": "get_expense", "arguments": {}}', "<apagar_tudo/>", "{quebrado",
+    ])
+    def test_sem_chamada_conhecida(self, texto):
+        assert chat_tools.chamadas_no_texto_sync(texto) == []
 
 
 class TestJobs:
