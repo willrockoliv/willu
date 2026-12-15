@@ -32,7 +32,11 @@ def _erro_pluggy(exc: Exception) -> PluggyError:
         except (ValueError, AttributeError):
             detalhe = None
         mensagem = f"Pluggy respondeu HTTP {exc.response.status_code} em {exc.request.url.path}"
-        return PluggyError(f"{mensagem}: {str(detalhe)[:200]}" if detalhe else mensagem)
+        if detalhe:
+            mensagem = f"{mensagem}: {str(detalhe)[:200]}"
+        if exc.response.status_code == 404:
+            mensagem += " (conexão removida ou criada com outras credenciais: reconecte o banco em Contas)"
+        return PluggyError(mensagem)
     if isinstance(exc, httpx.HTTPError):
         return PluggyError(f"Falha de comunicação com a Pluggy ({exc.__class__.__name__}: {str(exc)[:200]})")
     return PluggyError(f"Resposta inesperada da Pluggy ({exc.__class__.__name__}: {str(exc)[:200]})")
@@ -181,6 +185,7 @@ async def importar_contas(item_id: str, db: AsyncSession) -> dict[str, int]:
     contas = {}
     ignoradas = 0
     nome_grupo = None
+    orfao = None
 
     try:
         async with httpx.AsyncClient(base_url="https://api.pluggy.ai", timeout=10.0) as client:
@@ -211,12 +216,23 @@ async def importar_contas(item_id: str, db: AsyncSession) -> dict[str, int]:
                 page += 1
             if contas:
                 nome_grupo = await _nome_conector(get_json, item_id)
+                orfao = await _grupo_orfao(db, get_json, item_id, nome_grupo)
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, InvalidOperation) as exc:
         raise _erro_pluggy(exc) from exc
 
     if not contas:
         return {"importadas": 0, "existentes": 0, "ignoradas": ignoradas}
 
+    revinculaveis: list[Conta] = []
+    if orfao is not None:
+        # Mesmo banco reconectado (a conexão antiga não existe mais na Pluggy): reaproveita o grupo e as subcontas
+        orfao.pluggy_item_id = item_id
+        revinculaveis = list((await db.execute(
+            select(Conta).where(Conta.grupo_id == orfao.id, Conta.pluggy_account_id.is_not(None),
+                                Conta.pluggy_account_id.not_in(list(contas)))
+            .order_by(Conta.id)
+        )).scalars().all())
+        await db.flush()
     existentes = {
         c.pluggy_account_id: c for c in (await db.execute(
             select(Conta).where(Conta.pluggy_account_id.in_(contas))
@@ -226,9 +242,20 @@ async def importar_contas(item_id: str, db: AsyncSession) -> dict[str, int]:
     grupo = await _grupo_do_item(db, item_id, nome_grupo or primeira[0], list(existentes.values()))
     novas: list[Conta] = []
     vinculadas = 0
+    revinculadas = 0
     for account_id, (name, balance, tipo, extras) in contas.items():
         conta = existentes.get(account_id)
         if conta is None:
+            antiga = _escolher_revinculavel(revinculaveis, tipo, extras)
+            if antiga is not None:
+                # Mantém histórico e data de importação: a próxima sincronização adota os lançamentos com ids novos
+                revinculaveis.remove(antiga)
+                antiga.pluggy_account_id = account_id
+                for chave, valor in extras.items():
+                    setattr(antiga, chave, valor)
+                await db.flush()
+                revinculadas += 1
+                continue
             saldo_inicial = balance if tipo == TipoConta.CORRENTE else Decimal("0")
             conta = await _subconta_manual(db, grupo.id, tipo)
             if conta is not None:
@@ -253,7 +280,42 @@ async def importar_contas(item_id: str, db: AsyncSession) -> dict[str, int]:
               "conta_ids": [c.id for c in novas]}
     if vinculadas:
         resumo["vinculadas"] = vinculadas
+    if revinculadas:
+        resumo["revinculadas"] = revinculadas
     return resumo
+
+
+async def _grupo_orfao(db: AsyncSession, get_json, item_id: str, nome: str | None) -> GrupoConta | None:
+    """
+    Grupo de outra conexão Pluggy do mesmo banco (mesmo nome) que não existe mais na Pluggy — ex.: banco
+    reconectado após trocar as credenciais. Só quando o item ainda não tem grupo e há um único candidato.
+    """
+    if not nome or (await db.execute(select(GrupoConta.id).where(GrupoConta.pluggy_item_id == item_id))).first():
+        return None
+    candidatos = [
+        g for g in (await db.execute(
+            select(GrupoConta).where(GrupoConta.pluggy_item_id.is_not(None)).order_by(GrupoConta.id)
+        )).scalars().all()
+        if g.nome.strip().casefold() == nome.strip().casefold()
+    ]
+    orfaos = []
+    for grupo in candidatos:
+        try:
+            await get_json(f"/items/{grupo.pluggy_item_id}")
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+            orfaos.append(grupo)
+    return orfaos[0] if len(orfaos) == 1 else None
+
+
+def _escolher_revinculavel(candidatas: list[Conta], tipo: TipoConta, extras: dict) -> Conta | None:
+    """Subconta antiga do mesmo tipo (cartão: pelo final, se houver); ambíguo → None."""
+    do_tipo = [c for c in candidatas if c.tipo == tipo]
+    final = extras.get("final_cartao")
+    if final and any(c.final_cartao == final for c in do_tipo):
+        do_tipo = [c for c in do_tipo if c.final_cartao == final]
+    return do_tipo[0] if len(do_tipo) == 1 else None
 
 
 async def _subconta_manual(db: AsyncSession, grupo_id: int, tipo: TipoConta) -> Conta | None:
@@ -651,12 +713,22 @@ async def sincronizar_conta(
     novas: list[tuple[Transacao, str | None]] = []
     criadas: list[Transacao] = []
     conciliadas = 0
+    adotadas = 0
+    antigas = await _antigas_sem_id_atual(db, conta_id, desde, transacoes)
     pendentes_gravar = sorted(
         ((tid, lanc) for tid, lanc in transacoes.items() if tid not in existentes),
         key=lambda item: (item[1].data, item[0]),
     )
     try:
         for transaction_id, lanc in pendentes_gravar:
+            mesmas = antigas.get(_chave_lancamento(lanc.data, lanc.valor, lanc.descricao))
+            if mesmas:
+                antiga = mesmas.pop(0)
+                antiga.pluggy_transaction_id = transaction_id
+                antiga.pluggy_pendente = lanc.pendente
+                adotadas += 1
+                await db.flush()
+                continue
             herdado = herdar.pop((lanc.descricao, lanc.valor), None)
             # Pendentes não conciliam com projetadas do usuário: podem sumir/trocar de id e seriam apagadas
             if not lanc.pendente and lanc.data <= referencia:
@@ -715,4 +787,33 @@ async def sincronizar_conta(
     }
     if transferencias:
         resumo["transferencias"] = transferencias
+    if adotadas:
+        resumo["adotadas"] = adotadas
     return resumo, novas
+
+
+def _chave_lancamento(data: date, valor, descricao: str) -> tuple:
+    return data, Decimal(str(valor)).quantize(Decimal("0.01")), descricao
+
+
+async def _antigas_sem_id_atual(
+    db: AsyncSession, conta_id: int, desde: date, transacoes: dict[str, LancamentoPluggy]
+) -> dict[tuple, list[Transacao]]:
+    """
+    Lançamentos Pluggy gravados na janela cujo id não veio mais (ex.: banco reconectado gera ids novos),
+    por (data, valor, descrição do banco) — o mesmo lançamento com id novo é adotado em vez de duplicado.
+    """
+    competencia = func.coalesce(Transacao.data_pagamento, Transacao.data_vencimento)
+    candidatas = (await db.execute(
+        select(Transacao).where(
+            Transacao.conta_id == conta_id, Transacao.pluggy_transaction_id.is_not(None), competencia >= desde,
+        ).order_by(Transacao.id)
+    )).scalars().all()
+    antigas: dict[tuple, list[Transacao]] = {}
+    for t in candidatas:
+        if t.pluggy_transaction_id in transacoes:
+            continue
+        valor = t.valor_realizado if t.valor_realizado is not None else t.valor_previsto
+        chave = _chave_lancamento(t.data_pagamento or t.data_vencimento, valor, t.descricao_banco or t.descricao)
+        antigas.setdefault(chave, []).append(t)
+    return antigas

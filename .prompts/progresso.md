@@ -25,6 +25,13 @@
 - ⚠️ `qwen2.5:1.5b-instruct` (padrão em uso no homeserver) segue escolhendo períodos/filtros errados mesmo com as tools funcionando; usar um modelo maior com tools nativas via `OLLAMA_CHAT_MODEL`.
 - Testes: 403 passando.
 
+## Atualização: Reconexão de banco na Pluggy sem duplicar histórico
+
+- Causa da falha de sync em 15/12: as credenciais do homeserver foram trocadas e os itens/contas antigos não existem para o novo app Pluggy (`404 Account not found`). O erro 404 agora orienta a reconectar o banco em Contas.
+- `importar_contas`: ao conectar um item novo cujo banco (nome do conector) tem um grupo com item que a Pluggy responde 404, o grupo e as subcontas são reaproveitados (`revinculadas`): troca `pluggy_item_id`/`pluggy_account_id` mantendo histórico e data de importação. Cartão casa pelo final; ambiguidade → cria conta nova.
+- `sincronizar_conta`: lançamentos gravados na janela cujo id não veio mais e que batem em (data, valor, descrição do banco) com um lançamento de id novo são adotados (`adotadas`) em vez de duplicados.
+- Testes: 406 passando.
+
 ## Atualização: Logs da aplicação no Docker
 
 - Corrigida a ausência de logs `INFO` e `DEBUG` dos módulos `app`: o Uvicorn não configurava um handler para esses loggers e o nível efetivo era `WARNING`. A aplicação agora escreve no stderr em `INFO` ou, com `DEBUG=true`, em `DEBUG`.

@@ -966,3 +966,121 @@ class TestCartaoPluggy:
             assert cartao.pluggy_importacao_data is not None and cartao.limite == Decimal("1000.00")
             ts = (await db.execute(select(Transacao).where(Transacao.conta_id == manual_id))).scalars().all()
             assert [(t.descricao, t.valor_previsto) for t in ts] == [("MERCADO", Decimal("-120.00"))]
+
+
+ITEM_ANTIGO = "00000000-0000-4000-8000-0000000000a1"
+ITEM_NOVO = "00000000-0000-4000-8000-0000000000b1"
+CONTA_NOVA = "00000000-0000-4000-8000-0000000000b2"
+CARTAO_NOVO = "00000000-0000-4000-8000-0000000000b3"
+
+
+class TestReconexaoBanco:
+    """Banco reconectado (ex.: credenciais Pluggy trocadas): o item antigo some e as contas ganham ids novos."""
+
+    async def _cenario(self, item_antigo_existe=False):
+        from app.models.conta import GrupoConta, TipoConta
+
+        hoje = date.today()
+        async with async_session_test() as db:
+            grupo = GrupoConta(nome="Banco", pluggy_item_id=ITEM_ANTIGO)
+            db.add(grupo)
+            await db.flush()
+            corrente = Conta(nome="Conta corrente", grupo_id=grupo.id, saldo_inicial=0, pluggy_account_id=CONTA_A,
+                             pluggy_importacao_data=hoje - timedelta(days=30),
+                             pluggy_ultima_sync=datetime.now(UTC) - timedelta(days=1))
+            cartao = Conta(nome="Cartão", grupo_id=grupo.id, tipo=TipoConta.CARTAO, saldo_inicial=0,
+                           pluggy_account_id=CONTA_B, pluggy_importacao_data=hoje - timedelta(days=30),
+                           final_cartao="1234")
+            db.add_all([corrente, cartao])
+            await db.flush()
+            dia = hoje - timedelta(days=2)
+            db.add(Transacao(conta_id=corrente.id, descricao="Aluguel", descricao_banco="PIX LOCADOR",
+                             valor_previsto=-1500, valor_realizado=-1500, data_vencimento=dia, data_pagamento=dia,
+                             status=StatusTransacao.EXECUTADA, pluggy_transaction_id="txn-antiga"))
+            await db.commit()
+            ids = grupo.id, corrente.id, cartao.id
+
+        def responder(request: httpx.Request) -> httpx.Response:
+            caminho = request.url.path
+            if caminho == "/auth":
+                return httpx.Response(200, json={"apiKey": "k"})
+            if caminho == f"/items/{ITEM_ANTIGO}":
+                if item_antigo_existe:
+                    return httpx.Response(200, json={"connector": {"name": "Banco"}})
+                return httpx.Response(404, json={"message": "item not found", "code": 404})
+            if caminho == f"/items/{ITEM_NOVO}":
+                return httpx.Response(200, json={"connector": {"name": "Banco"}})
+            if caminho == "/accounts":
+                return httpx.Response(200, json={"totalPages": 1, "results": [
+                    {"id": CONTA_NOVA, "name": "Conta", "type": "BANK", "currencyCode": "BRL", "balance": 3500},
+                    {"id": CARTAO_NOVO, "name": "Cartão", "type": "CREDIT", "currencyCode": "BRL", "balance": 0,
+                     "number": "****1234"},
+                ]})
+            if caminho == f"/accounts/{CONTA_NOVA}":
+                return httpx.Response(200, json={"id": CONTA_NOVA, "itemId": ITEM_NOVO, "type": "BANK",
+                                                  "currencyCode": "BRL", "balance": 3500,
+                                                  "updatedAt": "2026-01-01T00:00:00Z"})
+            assert caminho == "/v2/transactions"
+            return httpx.Response(200, json={"next": None, "results": [
+                _txn("txn-nova-1", CONTA_NOVA, -1500, dia, descricao="PIX LOCADOR"),
+                _txn("txn-nova-2", CONTA_NOVA, -40, hoje - timedelta(days=1), descricao="PADARIA"),
+            ]})
+
+        return ids, responder
+
+    def _mock(self, monkeypatch, responder):
+        real = httpx.AsyncClient
+        monkeypatch.setattr(pluggy.httpx, "AsyncClient",
+                            lambda **kw: real(**{**kw, "transport": httpx.MockTransport(responder)}))
+
+    async def test_revincula_contas_e_adota_lancamentos_sem_duplicar(self, client, monkeypatch, pluggy_on):
+        (grupo_id, corrente_id, cartao_id), responder = await self._cenario()
+        self._mock(monkeypatch, responder)
+
+        async with async_session_test() as db:
+            resumo = await pluggy.importar_contas(ITEM_NOVO, db)
+            await db.commit()
+        assert resumo == {"importadas": 0, "existentes": 0, "ignoradas": 0, "conta_ids": [], "revinculadas": 2}
+
+        async with async_session_test() as db:
+            resumo, novas = await pluggy.sincronizar_conta(corrente_id, db)
+            await db.commit()
+        assert (resumo["novas"], resumo["adotadas"]) == (1, 1)
+        assert [t.descricao for t, _ in novas] == ["PADARIA"]
+
+        async with async_session_test() as db:
+            from app.models.conta import GrupoConta
+
+            assert (await db.get(GrupoConta, grupo_id)).pluggy_item_id == ITEM_NOVO
+            assert (await db.get(Conta, corrente_id)).pluggy_account_id == CONTA_NOVA
+            assert (await db.get(Conta, cartao_id)).pluggy_account_id == CARTAO_NOVO
+            assert len((await db.execute(select(Conta))).scalars().all()) == 2
+            ts = (await db.execute(select(Transacao).order_by(Transacao.id))).scalars().all()
+            assert [(t.descricao, t.pluggy_transaction_id) for t in ts] == [
+                ("Aluguel", "txn-nova-1"), ("PADARIA", "txn-nova-2"),
+            ]
+            assert (await db.get(Conta, corrente_id)).saldo_inicial == Decimal("5040.00")
+
+    async def test_item_antigo_ainda_existe_cria_contas_novas(self, client, monkeypatch, pluggy_on):
+        (grupo_id, corrente_id, _), responder = await self._cenario(item_antigo_existe=True)
+        self._mock(monkeypatch, responder)
+
+        async with async_session_test() as db:
+            resumo = await pluggy.importar_contas(ITEM_NOVO, db)
+            await db.commit()
+        assert resumo["importadas"] == 2 and "revinculadas" not in resumo
+        async with async_session_test() as db:
+            assert (await db.get(Conta, corrente_id)).pluggy_account_id == CONTA_A
+
+    async def test_conta_inexistente_na_pluggy_orienta_reconectar(self, client, monkeypatch, pluggy_on):
+        (_, corrente_id, _), _ = await self._cenario()
+
+        def responder(request):
+            if request.url.path == "/auth":
+                return httpx.Response(200, json={"apiKey": "k"})
+            return httpx.Response(404, json={"message": "Account not found"})
+
+        self._mock(monkeypatch, responder)
+        async with async_session_test() as db:
+            with pytest.raises(pluggy.PluggyError, match="Account not found .*reconecte o banco em Contas"):
+                await pluggy.sincronizar_conta(corrente_id, db)
