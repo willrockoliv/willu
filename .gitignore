@@ -25,8 +25,8 @@ venv/
 # Docker
 /tmp/dockerd.log
 docker-compose-prd.yml
-# Compose específico do servidor (Traefik etc.) — não versionar
 docker-compose-willu.yml
+docker-compose-dozzle-agent.yml
 
 # OS
 .DS_Store
