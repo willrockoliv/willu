@@ -241,6 +241,12 @@ class TestChatContexto:
         assert "Contas: Nubank › Conta corrente" in sistema
         assert "Categorias: Mercado, Salário" in sistema
 
+    def test_sistema_orienta_formatacao(self):
+        sistema = montar_sistema_sync(date(2026, 1, 1), [], [])
+        assert "Markdown" in sistema
+        assert '```chart contendo JSON do Chart.js, ex.: {"type":"bar"' in sistema
+        assert "```mermaid" in sistema
+
     def test_sistema_sem_cadastros(self):
         assert "Contas: nenhuma cadastrada" in montar_sistema_sync(date(2026, 1, 1), [], [])
 
