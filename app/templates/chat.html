@@ -2,7 +2,7 @@
 {% block title %}Chat - Willu{% endblock %}
 
 {% block content %}
-<div class="space-y-4 max-w-3xl mx-auto">
+<div class="space-y-4 max-w-3xl lg:max-w-5xl xl:max-w-6xl mx-auto">
     <div class="flex items-start justify-between gap-2">
         <div>
             <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Chat financeiro</h1>
@@ -208,7 +208,7 @@
     function bolha(papel, texto) {
         const el = document.createElement('div');
         el.className = papel === 'user'
-            ? 'ml-auto max-w-[85%] bg-primary-600 text-white rounded-lg px-3 py-2 whitespace-pre-wrap'
+            ? 'ml-auto max-w-[85%] lg:max-w-[75%] bg-primary-600 text-white rounded-lg px-3 py-2 whitespace-pre-wrap'
             : 'chat-md mr-auto max-w-[95%] sm:max-w-[85%] bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-100 rounded-lg px-3 py-2';
         el.textContent = texto;
         box.appendChild(el);
