@@ -1,0 +1,37 @@
+{# Macros compartilhados entre a lista de projeção e o painel "Gerenciar projeções" #}
+
+{% macro selo(d) -%}
+{%- if d.fatura -%}
+<span class="shrink-0 px-1 rounded text-[10px] font-medium bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300">💳 fatura</span>
+{%- elif d.sugestao -%}
+<span class="shrink-0 not-italic px-1 rounded text-[10px] font-medium border border-dashed border-amber-500 text-amber-700 dark:text-amber-300">✨ Sugestão da IA</span>
+{%- elif d.manual_id -%}
+<span class="shrink-0 px-1 rounded text-[10px] font-medium bg-teal-100 text-teal-700 dark:bg-teal-900/40 dark:text-teal-300">manual</span>
+{%- if d.aprovada_ia %} <span class="shrink-0 text-[10px] text-amber-600 dark:text-amber-400" title="Criada a partir de uma sugestão da IA aprovada por você">✨ aprovada da IA</span>{% endif -%}
+{%- elif d.serie -%}
+<span class="shrink-0 px-1 rounded text-[10px] font-medium bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">automática</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro form_reprovar(api, sugestao_id, dom_id, motivos) -%}
+<form id="reprovar-{{ dom_id }}" data-reprovar
+    hx-post="{{ api }}/sugestoes/{{ sugestao_id }}/reprovar" hx-swap="none"
+    onkeydown="if (event.key === 'Escape') { event.stopPropagation(); toggleReprovar('{{ dom_id }}', false); }"
+    class="hidden not-italic mt-2 space-y-2 rounded-md bg-white/70 dark:bg-gray-800/70 p-2">
+    <p class="text-xs font-medium text-gray-700 dark:text-gray-200">Por quê? <span class="font-normal text-gray-400">(opcional, ajuda a IA a aprender)</span></p>
+    <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Motivo">
+        {% for codigo, rotulo in motivos.items() %}
+        <label class="cursor-pointer">
+            <input type="radio" name="motivo_codigo" value="{{ codigo.value }}" class="sr-only peer">
+            <span class="inline-block px-2.5 py-1 rounded-full text-[11px] border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 peer-checked:bg-primary-600 peer-checked:border-primary-600 peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-primary-500">{{ rotulo }}</span>
+        </label>
+        {% endfor %}
+    </div>
+    <input type="text" name="motivo_texto" maxlength="300" placeholder="Comentário (opcional)" aria-label="Comentário"
+        class="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-2 py-1.5 text-xs">
+    <div class="flex justify-end gap-2">
+        <button type="button" onclick="toggleReprovar('{{ dom_id }}', false)" class="px-3 py-1.5 text-xs rounded-md border border-gray-200 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700">Cancelar</button>
+        <button type="submit" class="px-3 py-1.5 text-xs rounded-md bg-red-600 hover:bg-red-700 text-white font-medium">Reprovar</button>
+    </div>
+</form>
+{%- endmacro %}

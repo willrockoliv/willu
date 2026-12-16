@@ -1,0 +1,185 @@
+{% from "partials/_projecao_macros.html" import form_reprovar %}
+{% set api = request.scope.root_path ~ '/api/projecoes' %}
+{% set btn_icone = 'w-9 h-9 shrink-0 inline-flex items-center justify-center rounded-md text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500' %}
+{% macro titulo_secao(texto, extra='') %}
+<h3 class="flex items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-2">
+    <span>{{ texto }}</span>{% if extra %}<span class="normal-case font-normal tracking-normal text-[11px] text-gray-400">{{ extra }}</span>{% endif %}
+</h3>
+{% endmacro %}
+{% macro valor(v, sufixo='') %}<span class="text-sm whitespace-nowrap {% if v > 0 %}text-accent-600 dark:text-accent-400{% else %}text-red-600 dark:text-red-400{% endif %}">{% if v > 0 %}+{% endif %}{{ "%.2f"|format(v) }}{% if sufixo %}<span class="text-[10px] text-gray-400">{{ sufixo }}</span>{% endif %}</span>{% endmacro %}
+
+<div class="space-y-6" data-painel-projecoes>
+    <!-- Sugestões da IA -->
+    <section id="sec-sugestoes" aria-labelledby="h-sugestoes">
+        <div id="h-sugestoes">{{ titulo_secao('✨ Sugestões da IA (' ~ pendentes | length ~ ')', ('última análise: ' ~ ultima_analise.strftime('%d/%m/%Y')) if ultima_analise else '') }}</div>
+        <div class="space-y-3">
+            {% for s in pendentes %}
+            <article data-sugestao="{{ s.id }}" class="rounded-lg border border-dashed border-amber-400 bg-amber-50/70 dark:bg-amber-900/10 p-3">
+                <div class="flex items-start justify-between gap-2">
+                    <h4 class="text-sm font-medium text-gray-900 dark:text-white">✨ {{ s.titulo }}</h4>
+                    {{ valor(s.valor | float) }}
+                </div>
+                <p class="text-[11px] text-gray-500 dark:text-gray-400">
+                    {{ s.frequencia.value }}{% if s.repeticoes %} · {{ s.repeticoes }}x{% endif %} · a partir de {{ s.data_inicio.strftime('%d/%m/%Y') }} · {{ nomes_contas.get(s.conta_id, '') }}
+                </p>
+                {% if s.justificativa %}<p class="mt-1.5 text-xs text-gray-700 dark:text-gray-300">{{ s.justificativa }}</p>{% endif %}
+                {% if s.evidencias %}
+                <details class="mt-1 text-xs">
+                    <summary class="cursor-pointer text-primary-600 dark:text-primary-400 w-fit">Ver evidências ({{ s.evidencias | length }})</summary>
+                    <ul class="mt-1 pl-3 border-l-2 border-amber-300 dark:border-amber-700 space-y-0.5 text-gray-600 dark:text-gray-400">
+                        {% for e in s.evidencias %}
+                        {% set pe = e.data.split('-') %}
+                        <li>{{ pe[2] }}/{{ pe[1] }}/{{ pe[0] }} · {% if e.valor > 0 %}+{% endif %}{{ "%.2f"|format(e.valor) }}</li>
+                        {% endfor %}
+                    </ul>
+                </details>
+                {% endif %}
+                <div class="mt-3 grid grid-cols-2 gap-2">
+                    <button type="button" hx-post="{{ api }}/sugestoes/{{ s.id }}/aprovar" hx-swap="none"
+                        class="py-2 rounded-lg bg-accent-600 hover:bg-accent-700 text-white text-xs font-medium">✓ Aprovar</button>
+                    <button type="button" onclick="toggleReprovar('painel-{{ s.id }}')" aria-controls="reprovar-painel-{{ s.id }}"
+                        class="py-2 rounded-lg border border-gray-300 dark:border-gray-600 hover:bg-white dark:hover:bg-gray-700 text-xs font-medium">✕ Reprovar</button>
+                </div>
+                {{ form_reprovar(api, s.id, 'painel-' ~ s.id, motivos) }}
+            </article>
+            {% else %}
+            <p class="text-xs text-gray-500 dark:text-gray-400 rounded-lg bg-gray-50 dark:bg-gray-900/40 p-3">
+                Nenhuma sugestão pendente. Peça uma análise: a IA considera o seu histórico e as decisões anteriores.
+            </p>
+            {% endfor %}
+            <div id="sugestoes-status" aria-live="polite"></div>
+            <form hx-post="{{ api }}/sugestoes" hx-target="#sugestoes-status" hx-swap="innerHTML" hx-disabled-elt="find button">
+                {% for c in nomes_contas %}<input type="hidden" name="conta_ids" value="{{ c }}">{% endfor %}
+                <button type="submit" class="w-full py-2 rounded-lg border border-amber-400 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-900/20 text-sm font-medium disabled:opacity-50">
+                    ✨ Pedir sugestões à IA
+                </button>
+            </form>
+        </div>
+    </section>
+
+    {% if mescladas or pausadas or transferencias_ignoradas %}
+    <details id="painel-ajustes-auto" class="rounded-lg bg-blue-50 dark:bg-blue-900/20 text-xs text-blue-800 dark:text-blue-200 px-3 py-2">
+        <summary class="cursor-pointer font-medium">ℹ️ Ajustes automáticos aplicados</summary>
+        <ul class="mt-1.5 list-disc pl-4 space-y-1">
+            {% if transferencias_ignoradas %}
+            <li>{{ transferencias_ignoradas }} série{{ 's' if transferencias_ignoradas != 1 }} de <b>transferências entre suas contas</b> não {{ 'são' if transferencias_ignoradas != 1 else 'é' }} projetada{{ 's' if transferencias_ignoradas != 1 }}.</li>
+            {% endif %}
+            {% for s in mescladas %}
+            <li><b>{{ s.rotulo }}</b>: unificada com {{ s.mescladas | join(', ') }} (mesma categoria, descrição mudou).</li>
+            {% endfor %}
+            {% if pausadas %}
+            <li>{{ pausadas | length }} Fixa{{ 's' if pausadas | length != 1 }} <b>sem lançamento há 3+ meses</b> {{ 'foram pausadas' if pausadas | length != 1 else 'foi pausada' }}: {{ pausadas | map(attribute='rotulo') | join(', ') }}. Se ainda existir, use ✏️ para criar uma projeção manual.</li>
+            {% endif %}
+        </ul>
+    </details>
+    {% endif %}
+
+    <!-- Busca e filtro (no cliente) -->
+    <div class="flex items-center gap-2">
+        <input type="search" id="painel-busca" placeholder="Buscar projeção…" aria-label="Buscar projeção" oninput="filtrarPainelProjecoes()"
+            class="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-1.5 text-sm">
+        <label class="flex items-center gap-1.5 text-xs whitespace-nowrap text-gray-600 dark:text-gray-300">
+            <input type="checkbox" id="painel-mostrar-ocultas" checked onchange="filtrarPainelProjecoes()" class="rounded border-gray-300 text-primary-600">
+            ocultas ({{ ocultas }})
+        </label>
+    </div>
+
+    {% for nome_grupo, lista in grupos_series %}
+    {% if lista %}
+    <section data-grupo-painel>
+        {{ titulo_secao('Automáticas · ' ~ nome_grupo) }}
+        <ul class="divide-y divide-gray-100 dark:divide-gray-700">
+            {% for s in lista %}
+            <li data-busca="{{ (s.rotulo ~ ' ' ~ s.conta) | lower }}" {% if s.oculta_id %}data-oculta{% endif %}
+                class="flex items-center gap-3 py-2 {% if s.oculta_id or s.pausada %}opacity-60{% endif %}">
+                <div class="min-w-0 flex-1">
+                    <p class="text-sm text-gray-800 dark:text-gray-100 truncate">
+                        {{ s.rotulo }}
+                        {% if s.oculta_id %}<span class="text-[10px] px-1 rounded bg-gray-200 dark:bg-gray-700 text-gray-500 dark:text-gray-300">oculta</span>{% endif %}
+                        {% if s.pausada and not s.oculta_id %}<span class="text-[10px] px-1 rounded bg-gray-200 dark:bg-gray-700 text-gray-500 dark:text-gray-300" title="Sem lançamento real nos últimos meses">pausada</span>{% endif %}
+                    </p>
+                    <p class="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                        {{ s.conta }}{% if s.is_cartao %} (entra na fatura){% endif %}
+                        · {% if s.tipo == 'recorrente' %}{{ s.restantes }} parcela{{ 's' if s.restantes != 1 }} restante{{ 's' if s.restantes != 1 }}{% elif s.tipo == 'media' %}média mensal{% else %}dia {{ s.data_base.day }}{% endif %}
+                        {% if s.proxima and not s.oculta_id and not s.pausada %} · próxima {{ s.proxima.strftime('%d/%m') }}{% endif %}
+                    </p>
+                </div>
+                {{ valor(s.valor, '/mês') }}
+                <button type="button" onclick="abrirFormProjecao('{{ api }}/manual/form?conta_id={{ s.conta_id }}&chave={{ s.chave | urlencode }}')"
+                    class="{{ btn_icone }}" aria-label="Ajustar valor de {{ s.rotulo }}" title="Ajustar valor">✏️</button>
+                {% if not s.pausada or s.oculta_id %}
+                <button type="button" role="switch" aria-checked="{{ 'false' if s.oculta_id else 'true' }}" aria-label="Projetar {{ s.rotulo }}"
+                    {% if s.oculta_id %}hx-delete="{{ api }}/ocultas/{{ s.oculta_id }}"{% else %}hx-post="{{ api }}/ocultas" hx-vals='{{ {"conta_id": s.conta_id, "chave": s.chave, "rotulo": s.rotulo} | tojson }}'{% endif %}
+                    hx-swap="none"
+                    class="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 {% if s.oculta_id %}bg-gray-300 dark:bg-gray-600{% else %}bg-primary-600{% endif %}">
+                    <span class="inline-block h-5 w-5 rounded-full bg-white shadow transform transition-transform {% if s.oculta_id %}translate-x-0.5{% else %}translate-x-[22px]{% endif %}"></span>
+                </button>
+                {% else %}
+                <span class="w-11 shrink-0"></span>
+                {% endif %}
+            </li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+    {% endfor %}
+
+    <section data-grupo-painel>
+        {{ titulo_secao('Manuais (' ~ manuais | length ~ ')') }}
+        {% if manuais %}
+        <ul class="divide-y divide-gray-100 dark:divide-gray-700">
+            {% for item in manuais %}
+            {% set m = item.m %}
+            <li data-busca="{{ (m.descricao ~ ' ' ~ (item.conta or '')) | lower }}" class="flex items-center gap-3 py-2">
+                <div class="min-w-0 flex-1">
+                    <p class="text-sm text-gray-800 dark:text-gray-100 truncate">
+                        {{ m.descricao }}
+                        {% if m.sugestao_id %}<span class="text-[10px] text-amber-600 dark:text-amber-400">✨ aprovada da IA</span>{% endif %}
+                    </p>
+                    <p class="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                        {{ m.frequencia.value }}{% if m.frequencia.value != 'Única' %}{% if m.repeticoes %} · {{ m.repeticoes }}x{% elif m.data_fim %} · até {{ m.data_fim.strftime('%d/%m/%Y') }}{% else %} · sem fim{% endif %}{% endif %}
+                        {% if item.proxima %} · próxima {{ item.proxima.strftime('%d/%m/%Y') }}{% else %} · encerrada{% endif %}
+                        {% if item.conta %} · {{ item.conta }}{% endif %}
+                        {% if m.substitui_chave %} · substitui automática{% endif %}
+                    </p>
+                </div>
+                {{ valor(m.valor | float) }}
+                <button type="button" onclick="abrirFormProjecao('{{ api }}/manual/form?id={{ m.id }}')" class="{{ btn_icone }}" aria-label="Editar {{ m.descricao }}">✏️</button>
+                <button type="button" hx-delete="{{ api }}/manual/{{ m.id }}" hx-swap="none" class="{{ btn_icone }} hover:!text-red-600" aria-label="Excluir {{ m.descricao }}">🗑️</button>
+            </li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p class="text-xs text-gray-500 dark:text-gray-400">Nenhuma projeção manual. Use “+ Nova projeção” para incluir uma entrada ou saída.</p>
+        {% endif %}
+    </section>
+
+    <details id="painel-memoria" class="rounded-lg border border-gray-200 dark:border-gray-700">
+        <summary class="cursor-pointer px-3 py-2.5 text-sm font-medium flex items-center justify-between">
+            🧠 Memória da IA <span class="text-xs font-normal text-gray-400">{{ memoria | length }} decis{{ 'ões' if memoria | length != 1 else 'ão' }} ▾</span>
+        </summary>
+        <div class="px-3 pb-3">
+            <p class="text-[11px] text-gray-500 dark:text-gray-400 mb-2">A IA usa estas decisões para não repetir sugestões. Ao esquecer uma decisão, ela pode voltar a sugerir o item.</p>
+            {% if memoria %}
+            <ul class="divide-y divide-gray-100 dark:divide-gray-700">
+                {% for s in memoria %}
+                {% set aprovada = s.status.value == 'Aprovada' %}
+                <li class="flex items-start gap-2 py-2">
+                    <span class="mt-0.5 shrink-0 w-5 h-5 rounded-full text-[11px] flex items-center justify-center {% if aprovada %}bg-accent-100 text-accent-700 dark:bg-accent-900/40 dark:text-accent-300{% else %}bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300{% endif %}" aria-hidden="true">{{ '✓' if aprovada else '✕' }}</span>
+                    <div class="min-w-0 flex-1">
+                        <p class="text-sm text-gray-800 dark:text-gray-100">{{ s.titulo }} {{ valor(s.valor | float) }} <span class="text-[11px] text-gray-400">{{ s.frequencia.value }}</span></p>
+                        <p class="text-[11px] text-gray-500 dark:text-gray-400">
+                            {{ s.status.value }}{% if s.motivo_rotulo %} · {{ s.motivo_rotulo }}{% endif %}{% if s.motivo_texto %} · “{{ s.motivo_texto }}”{% endif %}{% if s.decidido_em %} · {{ s.decidido_em.strftime('%d/%m/%Y') }}{% endif %}
+                        </p>
+                    </div>
+                    <button type="button" hx-post="{{ api }}/memoria/{{ s.id }}/esquecer" hx-swap="none"
+                        class="shrink-0 text-[11px] px-2 py-1 rounded-md text-gray-500 hover:text-red-600 hover:bg-gray-100 dark:hover:bg-gray-700">Esquecer</button>
+                </li>
+                {% endfor %}
+            </ul>
+            {% else %}
+            <p class="text-xs text-gray-500 dark:text-gray-400">Nenhuma decisão ainda. Aprove ou reprove sugestões para a IA aprender.</p>
+            {% endif %}
+        </div>
+    </details>
+</div>

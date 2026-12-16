@@ -150,8 +150,48 @@
         </div>
     </div>
 
+    <!-- Avisos (toast) com "Desfazer": disparados por HX-Trigger {"willuToast": {mensagem, desfazer}} -->
+    <div id="willu-toasts" class="fixed bottom-24 sm:bottom-6 left-1/2 -translate-x-1/2 z-[80] space-y-2 w-[calc(100%-2rem)] max-w-md pointer-events-none" role="status" aria-live="polite"></div>
+
     <!-- Scripts globais -->
     <script>
+        function willuToast(mensagem, desfazer) {
+            const caixa = document.getElementById('willu-toasts');
+            if (!caixa || !mensagem) return;
+            const el = document.createElement('div');
+            el.className = 'pointer-events-auto flex items-center gap-3 rounded-lg bg-gray-900 dark:bg-gray-700 text-white text-sm shadow-lg px-4 py-3 transition-opacity duration-200';
+            const texto = document.createElement('span');
+            texto.className = 'flex-1';
+            texto.textContent = mensagem;
+            el.appendChild(texto);
+            const fechar = () => { el.style.opacity = '0'; setTimeout(() => el.remove(), 200); };
+            if (desfazer && desfazer.url) {
+                const botao = document.createElement('button');
+                botao.type = 'button';
+                botao.className = 'shrink-0 font-semibold text-primary-300 hover:text-primary-200 px-1';
+                botao.textContent = 'Desfazer';
+                botao.addEventListener('click', () => {
+                    htmx.ajax(desfazer.metodo, desfazer.url, { values: desfazer.valores || {}, swap: 'none' });
+                    fechar();
+                });
+                el.appendChild(botao);
+            }
+            const x = document.createElement('button');
+            x.type = 'button';
+            x.className = 'shrink-0 text-gray-400 hover:text-white';
+            x.setAttribute('aria-label', 'Fechar aviso');
+            x.textContent = '✕';
+            x.addEventListener('click', fechar);
+            el.appendChild(x);
+            caixa.appendChild(el);
+            while (caixa.children.length > 3) caixa.firstChild.remove();
+            setTimeout(fechar, 8000);
+        }
+        if (!window.__willuToastIniciado) {
+            window.__willuToastIniciado = true;
+            document.body.addEventListener('willuToast', (e) => willuToast(e.detail.mensagem, e.detail.desfazer));
+        }
+
         function toggleDarkMode() {
             document.documentElement.classList.toggle('dark');
             localStorage.setItem('darkMode', document.documentElement.classList.contains('dark'));

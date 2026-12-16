@@ -964,3 +964,140 @@ async def test_calcular_projecao_consolida_contas_selecionadas(client):
     assert so_cartao[0]["saldo"] == 0.0 and so_cartao[-1]["saldo"] == -200.0
     assert uma[0]["saldo"] == 500.0
     assert nenhuma == []
+
+
+class TestAjustesDaProjecao:
+    """Correções na origem (transferências, Fixas mescladas/pausadas, nome da média) e ajustes do usuário."""
+
+    HOJE = date(2026, 3, 15)
+
+    @staticmethod
+    def _t(dia: date, valor: float, descricao: str, natureza: str = "Fixa", categoria_id: int = 1, **extra) -> dict:
+        return {"data": dia, "valor": valor, "descricao": descricao, "categoria_id": categoria_id,
+                "natureza": natureza, "status": "Executada", **extra}
+
+    @pytest.mark.parametrize("transacao, chave", [
+        ({"natureza": "Fixa", "descricao": "  CLARO "}, "fixa:1:claro"),
+        ({"natureza": "Recorrente", "descricao": "TV", "parcela_atual": 1, "total_parcelas": 5}, "recorrente:1:tv"),
+        ({"natureza": "Variável", "descricao": "iFood"}, "media:1"),
+    ])
+    def test_serie_oculta_nao_projeta(self, transacao, chave):
+        dados = {"data": date(2026, 3, 10), "valor": -100.0, "categoria_id": 1, **transacao}
+        assert _gerar_virtuais([dados], date(2026, 6, 30), hoje=self.HOJE)
+        assert _gerar_virtuais([dados], date(2026, 6, 30), hoje=self.HOJE, ocultas={chave}) == []
+
+    def test_transferencia_nao_projeta(self):
+        transferencia = self._t(date(2026, 3, 5), 500.0, "Pix William", transferencia=True)
+        assert _gerar_virtuais([transferencia], date(2026, 6, 30), hoje=self.HOJE) == []
+
+    def test_fixas_que_se_alternam_sao_mescladas(self):
+        """Descrição do aluguel mudou: só a mais recente é projetada; ocultar pela chave antiga também vale."""
+        transacoes = [
+            self._t(date(2026, 1, 8), -2000.0, "Pagamento de conta GRPQA"),
+            self._t(date(2026, 2, 9), -2100.0, "QR Pix GRPQA"),
+            self._t(date(2026, 3, 8), -2100.0, "QR Pix GRPQA"),
+        ]
+        virtuais = _gerar_virtuais(transacoes, date(2026, 5, 31), hoje=self.HOJE)
+        assert [(v["data"], v["valor"]) for v in virtuais] == [(date(2026, 4, 8), -2100.0), (date(2026, 5, 8), -2100.0)]
+        assert virtuais[0]["serie"]["chave"] == "fixa:1:qr pix grpqa"
+        assert _gerar_virtuais(transacoes, date(2026, 5, 31), hoje=self.HOJE, ocultas={"fixa:1:qr pix grpqa"}) == []
+
+    def test_fixa_nova_nao_engole_fixa_ativa_nem_herda_ocultacao(self):
+        """Netflix (ativa, ainda não lançou em março) + Spotify novo em março: ambas continuam projetadas."""
+        transacoes = [self._t(date(2026, m, 5), -55.0, "Netflix") for m in (1, 2)]
+        transacoes.append(self._t(date(2026, 3, 1), -20.0, "Spotify"))
+        hoje = date(2026, 3, 3)
+        virtuais = _gerar_virtuais(transacoes, date(2026, 4, 30), hoje=hoje)
+        assert sorted((v["data"], v["valor"]) for v in virtuais) == [
+            (date(2026, 3, 5), -55.0), (date(2026, 4, 1), -20.0), (date(2026, 4, 5), -55.0),
+        ]
+        restantes = _gerar_virtuais(transacoes, date(2026, 4, 30), hoje=hoje, ocultas={"fixa:1:netflix"})
+        assert [(v["data"], v["valor"]) for v in restantes] == [(date(2026, 4, 1), -20.0)]
+
+    def test_fixas_que_coexistem_nao_sao_mescladas(self):
+        transacoes = [
+            self._t(date(2026, 3, 8), -2000.0, "Aluguel"),
+            self._t(date(2026, 3, 10), -300.0, "Condomínio"),
+        ]
+        virtuais = _gerar_virtuais(transacoes, date(2026, 4, 30), hoje=self.HOJE)
+        assert sorted(v["valor"] for v in virtuais) == [-2000.0, -300.0]
+
+    def test_fixa_sem_lancamento_recente_fica_pausada(self):
+        """Sem lançamento real no mês atual nem nos 2 anteriores (desde 01/01): assinatura cancelada."""
+        antiga = self._t(date(2025, 12, 20), -50.0, "Streaming")
+        recente = self._t(date(2026, 1, 5), -60.0, "Academia", categoria_id=2)
+        virtuais = _gerar_virtuais([antiga, recente], date(2026, 4, 30), hoje=self.HOJE)
+        assert {v["descricao"] for v in virtuais} == {"Academia (projeção)"}
+
+    def test_media_usa_nome_da_categoria(self):
+        transacoes = [
+            self._t(date(2026, 2, 3), -80.0, "IFOOD *RESTAURANTE", "Variável", categoria_nome="Alimentação"),
+            self._t(date(2026, 2, 20), -20.0, "Padaria", "Variável", categoria_nome="Alimentação"),
+        ]
+        virtuais = _gerar_virtuais(transacoes, date(2026, 4, 30), hoje=self.HOJE)
+        assert [(v["data"], v["descricao"], v["valor"]) for v in virtuais] == [
+            (date(2026, 4, 15), "Alimentação (média)", -100.0),
+        ]
+
+    @pytest.mark.parametrize("item, esperado", [
+        ({"frequencia": "Única"}, [date(2026, 4, 10)]),
+        ({"frequencia": "Mensal"}, [date(2026, 4, 10), date(2026, 5, 10), date(2026, 6, 10)]),
+        ({"frequencia": "Mensal", "repeticoes": 2}, [date(2026, 4, 10), date(2026, 5, 10)]),
+        ({"frequencia": "Mensal", "data_fim": date(2026, 5, 31)}, [date(2026, 4, 10), date(2026, 5, 10)]),
+        ({"frequencia": "Anual"}, [date(2026, 4, 10)]),
+    ])
+    def test_ocorrencias_da_projecao_manual(self, item, esperado):
+        from app.services.projecao import ocorrencias_sync
+
+        assert ocorrencias_sync({"data_inicio": date(2026, 4, 10), **item}, date(2026, 6, 30)) == esperado
+
+    def test_manual_pula_passado_e_mes_com_lancamento_real(self):
+        from app.services.projecao import _gerar_manuais_sync
+
+        manual = {"id": 7, "descricao": "Freela", "valor": 1500, "data_inicio": date(2026, 2, 20), "frequencia": "Mensal"}
+        reais = [{"data": date(2026, 4, 18), "valor": 1500.0, "descricao": "FREELA", "status": "Executada"}]
+        itens = _gerar_manuais_sync([manual], reais, date(2026, 6, 30), self.HOJE)
+        assert [(i["data"], i["manual_id"]) for i in itens] == [(date(2026, 3, 20), 7), (date(2026, 5, 20), 7), (date(2026, 6, 20), 7)]
+
+    def test_manual_aprovada_casa_lancamento_real_pela_descricao_base(self):
+        """Parcela real "Notebook 4/10" no mês da manual "Notebook" (vinda de sugestão): não conta em dobro."""
+        from app.services.projecao import _gerar_manuais_sync
+
+        manual = {"id": 1, "descricao": "Notebook", "valor": -250, "data_inicio": date(2026, 3, 20),
+                  "frequencia": "Mensal", "repeticoes": 2, "categoria_id": 3}
+        reais = [{"data": date(2026, 3, 18), "valor": -250.0, "descricao": "Notebook 4/10", "categoria_id": 3}]
+        assert [i["data"] for i in _gerar_manuais_sync([manual], reais, date(2026, 6, 30), self.HOJE)] == [date(2026, 4, 20)]
+
+    def test_manual_no_cartao_entra_na_fatura(self):
+        from app.services.fatura import CartaoInfo
+        from app.services.projecao import movimentos_conta_sync
+
+        cartao = CartaoInfo(dia_fechamento=3, dia_vencimento=10, fatura_aberta=0.0,
+                            fatura_fechamento=date(2026, 4, 3), fatura_vencimento=date(2026, 4, 10))
+        manual = {"id": 1, "descricao": "Seguro", "valor": -120.0, "data_inicio": date(2026, 4, 5), "frequencia": "Única"}
+        movimentos = movimentos_conta_sync([], date(2026, 5, 31), self.HOJE, cartao=(cartao, "Cartão"), manuais=[manual])
+        assert [(m["data"], m["valor"], m["descricao"]) for m in movimentos] == [(date(2026, 5, 10), -120.0, "Fatura Cartão")]
+
+    def test_sugestao_pendente_so_entra_no_saldo_com_sugestoes(self):
+        from app.services.projecao import _serie_diaria, movimentos_conta_sync
+
+        sugestao = {"id": 3, "descricao": "IPVA", "valor": -900.0, "data_inicio": date(2026, 3, 20), "frequencia": "Anual"}
+        movimentos = movimentos_conta_sync([], date(2026, 3, 31), self.HOJE, sugestoes=[sugestao])
+        serie = {p["data"]: p for p in _serie_diaria(1000.0, movimentos, self.HOJE, date(2026, 3, 31), self.HOJE)}
+        assert serie["2026-03-31"]["saldo"] == 1000.0
+        assert serie["2026-03-31"]["saldo_com_sugestoes"] == 100.0
+        assert serie["2026-03-20"]["movimentacao"] == 0 and serie["2026-03-20"]["mov_sugestoes"] == -900.0
+        assert serie["2026-03-20"]["detalhes"][0]["sugestao_id"] == 3
+
+    def test_sugestao_no_cartao_vira_diferenca_na_fatura(self):
+        from app.services.fatura import CartaoInfo
+        from app.services.projecao import movimentos_conta_sync
+
+        cartao = CartaoInfo(dia_fechamento=3, dia_vencimento=10, fatura_aberta=200.0,
+                            fatura_fechamento=date(2026, 4, 3), fatura_vencimento=date(2026, 4, 10))
+        sugestao = {"id": 9, "descricao": "Netflix", "valor": -55.9, "data_inicio": date(2026, 3, 18), "frequencia": "Única"}
+        movimentos = movimentos_conta_sync([], date(2026, 5, 31), self.HOJE, cartao=(cartao, "Cartão"), sugestoes=[sugestao])
+        assert [(m["data"], m["valor"], bool(m.get("sugestao")), m.get("sugestao_id")) for m in movimentos] == [
+            (date(2026, 4, 10), -200.0, False, None),
+            (date(2026, 4, 10), -55.9, True, 9),
+        ]

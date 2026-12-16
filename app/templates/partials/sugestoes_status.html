@@ -1,0 +1,9 @@
+{% if not concluido %}
+<div hx-get="{{ request.scope.root_path }}/api/projecoes/sugestoes/job/{{ job_id }}" hx-trigger="load delay:1500ms" hx-swap="outerHTML"
+    aria-busy="true" class="rounded-lg border border-gray-200 dark:border-gray-700 p-3 animate-pulse space-y-2">
+    <p class="text-xs text-gray-500 dark:text-gray-400">Analisando seu histórico e as suas decisões anteriores…</p>
+    <div class="h-3 w-2/3 rounded bg-gray-200 dark:bg-gray-700"></div>
+    <div class="h-3 w-full rounded bg-gray-200 dark:bg-gray-700"></div>
+    <div class="h-8 w-full rounded bg-gray-200 dark:bg-gray-700"></div>
+</div>
+{% endif %}

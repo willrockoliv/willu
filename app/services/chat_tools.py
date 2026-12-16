@@ -16,7 +16,9 @@ from sqlalchemy.orm import selectinload
 
 from app.models.categoria import Categoria
 from app.models.conta import Conta
+from app.models.projecao import StatusSugestao, SugestaoProjecao
 from app.models.transacao import StatusTransacao, Transacao
+from app.services import sugestoes_projecao
 from app.services.contas import listar_contas
 from app.services.dashboard import resumos_cartoes
 
@@ -91,7 +93,22 @@ TOOLS = [
     ),
     _tool("listar_contas", "Saldo atual das contas correntes e fatura em aberto dos cartões de crédito."),
     _tool("listar_categorias", "Categorias cadastradas, com tipo (Receita/Despesa) e natureza."),
+    _tool(
+        "sugerir_projecoes",
+        "Procura no histórico gastos e receitas que ainda não estão na projeção de saldo (anuais, assinaturas "
+        "novas, parcelas) e cria sugestões para o usuário aprovar ou reprovar no dashboard. Já considera as "
+        "decisões anteriores do usuário. Use quando ele pedir sugestões ou perguntar o que falta na projeção.",
+        {"conta": _CONTA},
+    ),
+    _tool(
+        "consultar_decisoes_projecao",
+        "Sugestões de projeção que o usuário já aprovou ou reprovou, com o motivo. "
+        "Use para explicar por que algo não foi sugerido.",
+    ),
 ]
+
+LINK_REVISAR_SUGESTOES = "../?painel=projecoes"
+
 
 
 # ── Validação dos argumentos ──
@@ -328,6 +345,8 @@ def descrever_sync(nome: str, args: dict) -> str:
         "resumo_mensal": "Calculando resumo mensal",
         "listar_contas": "Consultando saldos",
         "listar_categorias": "Consultando categorias",
+        "sugerir_projecoes": "Procurando o que falta na projeção",
+        "consultar_decisoes_projecao": "Consultando decisões sobre sugestões",
     }
     return f"{textos.get(nome, 'Consultando dados')}{periodo}…"
 
@@ -411,12 +430,61 @@ async def _listar_categorias(db: AsyncSession, args: dict, hoje: date) -> dict:
     return {"categorias": [{"nome": c.nome, "tipo": c.tipo.value, "natureza": c.natureza.value} for c in categorias]}
 
 
+def _sugestao_para_dict(s: SugestaoProjecao) -> dict:
+    return {
+        "titulo": s.titulo,
+        "valor": float(s.valor),
+        "frequencia": s.frequencia.value,
+        "repeticoes": s.repeticoes,
+        "a_partir_de": s.data_inicio.isoformat(),
+        "justificativa": s.justificativa,
+    }
+
+
+async def _sugerir_projecoes(db: AsyncSession, args: dict, hoje: date) -> dict:
+    contas = await listar_contas(db)
+    conta_ids = None
+    if conta := _texto(args, "conta"):
+        nomes = _resolver_nome(conta, [c.nome_completo for c in contas], "Conta")
+        conta_ids = [c.id for c in contas if c.nome_completo in nomes]
+    resultado = await sugestoes_projecao.gerar_sugestoes(db, conta_ids, hoje, usar_llm=False)
+    await db.commit()
+    filtro = [SugestaoProjecao.status == StatusSugestao.PENDENTE]
+    if conta_ids:
+        filtro.append(SugestaoProjecao.conta_id.in_(conta_ids))
+    pendentes = (await db.execute(select(func.count(SugestaoProjecao.id)).where(*filtro))).scalar() or 0
+    return {
+        "novas_sugestoes": [_sugestao_para_dict(s) for s in resultado["novas"]],
+        "pendentes_total": pendentes,
+        "nao_sugeridas_por_decisoes_anteriores": resultado["bloqueadas"],
+        "observacao": (
+            "As sugestões não entram no saldo até o usuário aprovar. Termine a resposta com o link em Markdown "
+            f"[Revisar sugestões]({LINK_REVISAR_SUGESTOES})."
+        ),
+    }
+
+
+async def _consultar_decisoes_projecao(db: AsyncSession, args: dict, hoje: date) -> dict:
+    memoria = await sugestoes_projecao.listar_memoria(db, limite=MAX_LINHAS)
+    return {
+        "decisoes": [
+            {
+                **_sugestao_para_dict(s), "decisao": s.status.value,
+                "motivo": s.motivo_rotulo or None, "comentario": s.motivo_texto,
+            }
+            for s in memoria if s.status != StatusSugestao.PENDENTE
+        ],
+    }
+
+
 _EXECUTORES = {
     "consultar_transacoes": _consultar_transacoes,
     "resumo_por_categoria": _resumo_por_categoria,
     "resumo_mensal": _resumo_mensal,
     "listar_contas": _listar_contas,
     "listar_categorias": _listar_categorias,
+    "sugerir_projecoes": _sugerir_projecoes,
+    "consultar_decisoes_projecao": _consultar_decisoes_projecao,
 }
 _CHAMADA_XML = re.compile(rf"<({'|'.join(_EXECUTORES)})\b([^<>]*?)/?>(?:(.*?)</\1>)?", re.S)
 

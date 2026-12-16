@@ -1,88 +1,78 @@
 <!-- Lista de Projeção Partial -->
+{% from "partials/_projecao_macros.html" import selo, form_reprovar %}
+{% set api = request.scope.root_path ~ '/api/projecoes' %}
+{% set botao_menu = 'w-11 h-11 sm:w-8 sm:h-8 -my-2 sm:my-0 shrink-0 inline-flex items-center justify-center rounded-md text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500' %}
 {% if projecao %}
-<div class="overflow-x-auto max-h-[600px] overflow-y-auto">
-    <table class="w-full text-sm">
-        <thead class="sticky top-0 bg-white dark:bg-gray-800 z-10">
-            <tr class="border-b border-gray-200 dark:border-gray-700">
-                <th class="text-left py-3 px-2 sm:px-4 font-medium text-gray-500 dark:text-gray-400">Data</th>
-                <th class="text-right py-3 px-2 sm:px-4 font-medium text-gray-500 dark:text-gray-400">Mov.</th>
-                <th class="text-right py-3 px-2 sm:px-4 font-medium text-gray-500 dark:text-gray-400">Saldo</th>
-                <th class="hidden sm:table-cell text-center py-3 px-4 font-medium text-gray-500 dark:text-gray-400">Tipo</th>
-                <th class="hidden md:table-cell text-left py-3 px-4 font-medium text-gray-500 dark:text-gray-400">Detalhes</th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for p in projecao %}
-            {% if p.movimentacao != 0 or p.data == hoje.isoformat() %}
-            <tr class="border-b border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors
-                {% if p.data == hoje.isoformat() %}bg-primary-50 dark:bg-primary-900/20{% endif %}">
-                <td class="py-3 px-2 sm:px-4 text-gray-600 dark:text-gray-300 whitespace-nowrap">
-                    {% set parts = p.data.split('-') %}
-                    {{ parts[2] }}/{{ parts[1] }}<span class="hidden sm:inline">/{{ parts[0] }}</span>
-                    {% if p.data == hoje.isoformat() %}
-                    <span class="ml-1 text-xs font-semibold text-primary-600 dark:text-primary-400">HOJE</span>
+<div data-scroll class="max-h-[600px] overflow-y-auto pr-1">
+    {% for p in projecao %}
+    {% set eh_hoje = p.data == hoje.isoformat() %}
+    {% if p.detalhes or eh_hoje %}
+    {% set parts = p.data.split('-') %}
+    <section class="py-3 border-b border-gray-100 dark:border-gray-700 {% if eh_hoje %}bg-primary-50 dark:bg-primary-900/20 px-2 rounded-lg{% endif %}">
+        <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-200 whitespace-nowrap">
+                <span>{{ parts[2] }}/{{ parts[1] }}<span class="hidden sm:inline">/{{ parts[0] }}</span></span>
+                {% if eh_hoje %}<span class="text-xs font-semibold text-primary-600 dark:text-primary-400">HOJE</span>{% endif %}
+                {% if p.tipo == 'real' %}
+                <span class="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[11px] font-medium bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300">Real</span>
+                {% else %}
+                <span class="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">Projetado</span>
+                {% endif %}
+            </div>
+            <div class="flex items-baseline gap-3 sm:gap-6 text-sm whitespace-nowrap">
+                <span class="font-medium {% if p.movimentacao > 0 %}text-accent-600 dark:text-accent-400{% elif p.movimentacao < 0 %}text-red-600 dark:text-red-400{% else %}text-gray-400 dark:text-gray-500{% endif %}">
+                    {% if p.movimentacao != 0 %}{% if p.movimentacao > 0 %}+{% endif %}R$ {{ "%.2f"|format(p.movimentacao) }}{% else %}—{% endif %}
+                </span>
+                <span class="w-28 text-right font-bold {% if p.saldo >= 0 %}text-gray-800 dark:text-gray-100{% else %}text-red-600 dark:text-red-400{% endif %}">R$ {{ "%.2f"|format(p.saldo) }}</span>
+            </div>
+        </div>
+        {% if p.mov_sugestoes %}
+        <p class="text-right text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">✨ com sugestões: R$ {{ "%.2f"|format(p.saldo_com_sugestoes) }}</p>
+        {% endif %}
+        {% if p.detalhes %}
+        <ul class="mt-2 space-y-1.5">
+            {% for d in p.detalhes %}
+            {% set dom_id = 'lista-' ~ p.data ~ '-' ~ loop.index %}
+            <li class="text-xs {% if d.sugestao %}rounded-md border border-dashed border-amber-400/80 bg-amber-50/70 dark:bg-amber-900/10 px-2 py-1.5 italic{% endif %}">
+                <div class="flex items-center gap-2">
+                    <span class="w-20 sm:w-24 shrink-0 text-right {% if d.valor > 0 %}text-accent-600 dark:text-accent-400{% else %}text-red-600 dark:text-red-400{% endif %} {% if d.sugestao %}opacity-80{% endif %}">
+                        {% if d.valor > 0 %}+{% endif %}{{ "%.2f"|format(d.valor) }}
+                    </span>
+                    <span class="min-w-0 flex-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <span class="text-gray-700 dark:text-gray-200 break-words">{{ d.descricao }}</span>
+                        {% if d.conta %}<span class="hidden md:inline text-[10px] text-gray-400 dark:text-gray-500">· {{ d.conta }}</span>{% endif %}
+                        {{ selo(d) }}
+                    </span>
+                    {% if d.fatura %}
+                    <span class="shrink-0 w-11 sm:w-8 text-center text-gray-400 cursor-help" tabindex="0"
+                        title="Calculada pelas compras e parcelas do cartão. Gerencie as projeções do cartão no painel “Gerenciar projeções”."
+                        aria-label="Fatura calculada pelas compras do cartão; gerencie as projeções do cartão no painel">ⓘ</span>
+                    {% elif d.sugestao and d.sugestao_id %}
+                    <span class="not-italic flex shrink-0 gap-1">
+                        <button type="button" hx-post="{{ api }}/sugestoes/{{ d.sugestao_id }}/aprovar" hx-swap="none"
+                            class="h-9 sm:h-7 px-2 rounded-md bg-accent-600 hover:bg-accent-700 text-white text-[11px] font-medium"
+                            aria-label="Aprovar sugestão {{ d.descricao }}">✓<span class="hidden sm:inline"> Aprovar</span></button>
+                        <button type="button" onclick="toggleReprovar('{{ dom_id }}')" aria-controls="reprovar-{{ dom_id }}"
+                            class="h-9 sm:h-7 px-2 rounded-md border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700 text-[11px] font-medium"
+                            aria-label="Reprovar sugestão {{ d.descricao }}">✕<span class="hidden sm:inline"> Reprovar</span></button>
+                    </span>
+                    {% elif d.manual_id %}
+                    <button type="button" onclick="abrirMenuProjecao(event, this)" data-manual-id="{{ d.manual_id }}" data-rotulo="{{ d.descricao }}"
+                        aria-haspopup="menu" aria-label="Ações para {{ d.descricao }}" class="{{ botao_menu }}">⋯</button>
+                    {% elif d.serie and d.conta_id %}
+                    <button type="button" onclick="abrirMenuProjecao(event, this)" data-conta-id="{{ d.conta_id }}" data-chave="{{ d.serie.chave }}"
+                        data-rotulo="{{ d.serie.rotulo }}" data-tipo-serie="{{ d.serie.tipo }}"
+                        aria-haspopup="menu" aria-label="Ações para {{ d.descricao }}" class="{{ botao_menu }}">⋯</button>
                     {% endif %}
-                    {% if p.detalhes %}
-                    <div class="md:hidden mt-1 space-y-0.5 whitespace-normal">
-                        {% for d in p.detalhes %}
-                        <div class="text-xs text-gray-500 dark:text-gray-400">{{ d.descricao }}{% if d.virtual %} <span class="text-[10px] text-blue-600 dark:text-blue-300">(virtual)</span>{% endif %}</div>
-                        {% endfor %}
-                    </div>
-                    {% endif %}
-                </td>
-                <td class="py-3 px-2 sm:px-4 text-right font-medium whitespace-nowrap
-                    {% if p.movimentacao > 0 %}text-accent-600 dark:text-accent-400
-                    {% elif p.movimentacao < 0 %}text-red-600 dark:text-red-400
-                    {% else %}text-gray-400 dark:text-gray-500{% endif %}">
-                    {% if p.movimentacao != 0 %}
-                        {% if p.movimentacao > 0 %}+{% endif %}R$ {{ "%.2f"|format(p.movimentacao) }}
-                    {% else %}
-                        —
-                    {% endif %}
-                </td>
-                <td class="py-3 px-2 sm:px-4 text-right font-bold whitespace-nowrap
-                    {% if p.saldo >= 0 %}text-gray-800 dark:text-gray-100
-                    {% else %}text-red-600 dark:text-red-400{% endif %}">
-                    R$ {{ "%.2f"|format(p.saldo) }}
-                </td>
-                <td class="hidden sm:table-cell py-3 px-4 text-center">
-                    {% if p.tipo == 'real' %}
-                        <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300">
-                            Real
-                        </span>
-                    {% else %}
-                        <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
-                            Projetado
-                        </span>
-                    {% endif %}
-                </td>
-                <td class="hidden md:table-cell py-3 px-4 text-gray-600 dark:text-gray-300">
-                    {% if p.detalhes %}
-                        {% for d in p.detalhes %}
-                        <div class="flex items-center gap-1 {% if not loop.first %}mt-1{% endif %}">
-                            <span class="text-xs
-                                {% if d.valor > 0 %}text-accent-600 dark:text-accent-400
-                                {% else %}text-red-600 dark:text-red-400{% endif %}">
-                                {% if d.valor > 0 %}+{% endif %}{{ "%.2f"|format(d.valor) }}
-                            </span>
-                            <span class="text-xs text-gray-500 dark:text-gray-400">{{ d.descricao }}</span>
-                            {% if d.conta %}<span class="text-[10px] text-gray-400 dark:text-gray-500">· {{ d.conta }}</span>{% endif %}
-                            {% if d.fatura %}
-                            <span class="inline-flex items-center px-1 py-0 rounded text-[10px] font-medium bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300">💳 fatura</span>
-                            {% elif d.virtual %}
-                            <span class="inline-flex items-center px-1 py-0 rounded text-[10px] font-medium bg-blue-100 text-blue-600 dark:bg-blue-900/40 dark:text-blue-300">virtual</span>
-                            {% endif %}
-                        </div>
-                        {% endfor %}
-                    {% else %}
-                        <span class="text-gray-400 dark:text-gray-500 text-xs">—</span>
-                    {% endif %}
-                </td>
-            </tr>
-            {% endif %}
+                </div>
+                {% if d.sugestao and d.sugestao_id %}{{ form_reprovar(api, d.sugestao_id, dom_id, motivos) }}{% endif %}
+            </li>
             {% endfor %}
-        </tbody>
-    </table>
+        </ul>
+        {% endif %}
+    </section>
+    {% endif %}
+    {% endfor %}
 </div>
 {% else %}
 <div class="text-center py-8 text-gray-500 dark:text-gray-400">
